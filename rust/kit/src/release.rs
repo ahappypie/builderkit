@@ -15,9 +15,9 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const REPOSITORY_URL: &str = "https://github.com/ahappypie/builderkit";
 const RELEASE_BASE: &str = "https://github.com/ahappypie/builderkit/releases/download";
 pub const NIX_INSTALLER_REPOSITORY_URL: &str = "https://github.com/NixOS/nix-installer";
-pub const NIX_INSTALLER_VERSION: &str = "2.35.6";
+pub const NIX_INSTALLER_VERSION: &str = "2.35.4";
 pub const NIX_INSTALLER_URL: &str =
-    "https://github.com/NixOS/nix-installer/releases/download/2.35.6/nix-installer-aarch64-darwin";
+    "https://github.com/NixOS/nix-installer/releases/download/2.35.4/nix-installer-aarch64-darwin";
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
 
