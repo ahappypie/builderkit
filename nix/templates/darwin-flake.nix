@@ -10,7 +10,6 @@
       # BEGIN BUILDER-KIT USER SETTINGS
       builderKit = {
         settingsSchemaVersion = 1;
-        hostName = "builderkit-mac";
 
         user = {
           username = "student";
@@ -19,7 +18,6 @@
           email = "student@example.com";
         };
 
-        git.defaultBranch = "main";
       };
       # END BUILDER-KIT USER SETTINGS
 
