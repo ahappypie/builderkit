@@ -162,6 +162,16 @@ mod tests {
         assert!(loaded.status.bundle_version.is_none());
     }
     #[test]
+    fn save_writes_yaml_manifest_not_legacy_json() {
+        let directory = tempfile::tempdir().unwrap();
+        sample().save(directory.path()).unwrap();
+        let contents = fs::read_to_string(directory.path().join("installation.yaml")).unwrap();
+        assert!(contents.contains("apiVersion: kit.watershed.technology/v1alpha1"));
+        assert!(Installation::load(directory.path()).unwrap().is_some());
+        assert!(!directory.path().join("state/installation.json").exists());
+    }
+
+    #[test]
     fn rejects_unknown_api_kind_and_fields() {
         let text = serde_yaml_ng::to_string(&sample()).unwrap();
         assert!(

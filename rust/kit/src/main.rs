@@ -933,11 +933,7 @@ fn macos_update_plan(
                 .unwrap_or("not activated")
         ),
         format!("Selected Builder Kit version: {}.", update.version),
-        format!(
-            "Use configuration URL {}.",
-            release::configuration_url(&update.version).expect("validated release version")
-        ),
-        "Preview: trust GitHub/HTTPS; no signatures or hash checks are performed.".to_owned(),
+        format!("Use releases from {}.", release::REPOSITORY_URL),
     ];
     if args.check {
         lines.push("Check whether the requested release is available WITHOUT downloading or modifying files.".to_owned());
@@ -948,8 +944,7 @@ fn macos_update_plan(
                 "Back up current flake files under {}.",
                 inspection.kit_root.join("backups").display()
             ),
-            "Render user settings from ~/.kit/installation.yaml; direct flake edits are replaced."
-                .to_owned(),
+            "Apply preferences from ~/.kit/installation.yaml.".to_owned(),
             "Replace flake.nix and flake.lock atomically and validate the candidate flake."
                 .to_owned(),
             if args.no_activate {
@@ -1016,15 +1011,15 @@ fn macos_setup_plan(inspection: &MacosSetupInspection, args: &SetupArgs) -> Plan
         format!(
             "Download release {} from {}.",
             args.version,
-            release::configuration_url(&args.version).expect("validated release version")
+            release::REPOSITORY_URL
         ),
-        "Preview: trust GitHub/HTTPS; no signatures or hash checks are performed.".to_owned(),
     ];
 
     if args.download_only {
         lines.push(format!(
-            "Download {} if Nix is absent; retain download files only.",
-            release::NIX_INSTALLER_URL
+            "Download Nix installer {} from {} if Nix is absent; retain download files only.",
+            release::NIX_INSTALLER_VERSION,
+            release::NIX_INSTALLER_REPOSITORY_URL
         ));
         lines.push("Stop WITHOUT installing Nix, activating configuration, collecting identity, or writing installation state.".to_owned());
         return Plan {
@@ -1042,7 +1037,7 @@ fn macos_setup_plan(inspection: &MacosSetupInspection, args: &SetupArgs) -> Plan
     match inspection.nix_state {
         NixState::Absent => {
             lines.push(
-                format!("Download and run upstream Nix installer {} from {}; administrator authentication may be required.", release::NIX_INSTALLER_VERSION, release::NIX_INSTALLER_URL),
+                format!("Download and run upstream Nix installer {} from {}; administrator authentication may be required.", release::NIX_INSTALLER_VERSION, release::NIX_INSTALLER_REPOSITORY_URL),
             );
         }
         NixState::Present => {
@@ -1074,8 +1069,8 @@ fn macos_setup_plan(inspection: &MacosSetupInspection, args: &SetupArgs) -> Plan
     }
 
     lines.extend([
-        "Collect student Git identity and tool preferences without storing secrets.".to_owned(),
-        "Save preferences in ~/.kit/installation.yaml and render the flake settings from its spec.".to_owned(),
+        "Collect Git identity and tool preferences.".to_owned(),
+        "Write collected information to ~/.kit/installation.yaml.".to_owned(),
         if args.no_activate {
             "Validate configuration WITHOUT activation or marking installation complete.".to_owned()
         } else {
@@ -1112,7 +1107,10 @@ fn setup_plan(platform: HostPlatform, version: &str, confirmed: bool) -> Plan {
         ],
         HostPlatform::Macos => vec![
             "Detect the current macOS account and existing Nix state.".to_owned(),
-            format!("Download explicitly requested release {version} from GitHub over HTTPS."),
+            format!(
+                "Download release {version} from {}.",
+                release::REPOSITORY_URL
+            ),
             "Install upstream Nix only if no supported Nix installation exists.".to_owned(),
             "Create ~/.kit/nix/flake.nix and flake.lock from the requested release.".to_owned(),
             "Activate nix-darwin and Home Manager for the current macOS user.".to_owned(),
@@ -1294,6 +1292,11 @@ mod tests {
         assert!(plan.contains("Stop WITHOUT installing Nix"));
         assert!(!plan.contains("Install the kit command"));
         assert!(!plan.contains("Validate and activate"));
+        assert!(plan.contains(release::REPOSITORY_URL));
+        assert!(!plan.contains("/releases/download/"));
+        assert!(!plan.contains("HTTPS"));
+        assert!(!plan.contains("trust"));
+        assert!(!plan.contains("settings block"));
     }
 
     #[test]
