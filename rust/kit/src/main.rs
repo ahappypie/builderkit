@@ -11,7 +11,9 @@ use std::{
 use std::os::unix::fs::PermissionsExt;
 
 use clap::{Parser, Subcommand};
-use serde::{Deserialize, Serialize};
+use installation::{Installation, User};
+
+mod installation;
 
 mod release;
 
@@ -263,8 +265,17 @@ fn update(platform: HostPlatform, args: &UpdateArgs) -> Result<(), Box<dyn Error
 fn update_macos(args: &UpdateArgs) -> Result<(), Box<dyn Error>> {
     ensure_macos_architecture(env::consts::ARCH)?;
     let inspection = MacosSetupInspection::inspect()?;
-    let installed = InstallationState::load(&inspection.kit_root)?
-        .ok_or("Builder Kit is not installed; expected ~/.kit/state/installation.json")?;
+    let installed = Installation::load(&inspection.kit_root)?
+        .ok_or("Builder Kit is not installed; expected ~/.kit/installation.yaml")?;
+    ensure_manifest_user(&installed, &inspection)?;
+    if !installed.status.managed {
+        return Err("installation is not managed; setup must complete before updating".into());
+    }
+    let installed_version = installed
+        .status
+        .bundle_version
+        .as_deref()
+        .ok_or("installation has no successfully activated bundle version")?;
     let update = ResolvedUpdate {
         version: args.version.clone(),
     };
@@ -273,11 +284,11 @@ fn update_macos(args: &UpdateArgs) -> Result<(), Box<dyn Error>> {
     if args.dry_run {
         return Ok(());
     }
-    if installed.version == args.version {
+    if installed_version == args.version {
         println!("Builder Kit {} is already installed.", args.version);
         return Ok(());
     }
-    if !calver_gt(&args.version, &installed.version) {
+    if !calver_gt(&args.version, installed_version) {
         return Err("requested release is not newer than the installed version; preview downgrades are not supported".into());
     }
     if args.check {
@@ -288,7 +299,7 @@ fn update_macos(args: &UpdateArgs) -> Result<(), Box<dyn Error>> {
     if !args.yes && !confirm_standard()? {
         return Err("update cancelled".into());
     }
-    apply_macos_update(&inspection, args, &update)
+    apply_macos_update(&inspection, args, &update, installed)
 }
 
 fn eject(platform: HostPlatform, args: &EjectArgs) -> Result<(), Box<dyn Error>> {
@@ -360,41 +371,6 @@ impl MacosSetupInspection {
 #[derive(Debug)]
 struct ResolvedUpdate {
     version: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InstallationState {
-    schema_version: u32,
-    platform: String,
-    version: String,
-    config_dir: PathBuf,
-}
-
-impl InstallationState {
-    fn load(kit_root: &Path) -> Result<Option<Self>, Box<dyn Error>> {
-        let path = Self::path(kit_root);
-        if !path.exists() {
-            return Ok(None);
-        }
-
-        let contents = std::fs::read_to_string(path)?;
-        Ok(Some(serde_json::from_str(&contents)?))
-    }
-
-    fn save(&self, kit_root: &Path) -> Result<(), Box<dyn Error>> {
-        let path = Self::path(kit_root);
-        let parent = path
-            .parent()
-            .ok_or("installation state path has no parent directory")?;
-        std::fs::create_dir_all(parent)?;
-        let json = serde_json::to_vec_pretty(self)?;
-        write_atomically(&path, &json)
-    }
-
-    fn path(kit_root: &Path) -> PathBuf {
-        kit_root.join("state").join("installation.json")
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -542,8 +518,14 @@ fn execute_macos_setup(
         }
     }
 
-    let settings = prompt_user_settings(&inspection.current_user, &inspection.home_dir)?;
-    let flake = replace_user_settings_block(&payload.flake, &settings.to_nix_block())?;
+    let mut manifest = match Installation::load(&inspection.kit_root)? {
+        Some(manifest) => manifest,
+        None => prompt_installation(&inspection.current_user, &inspection.home_dir)?,
+    };
+    ensure_manifest_user(&manifest, inspection)?;
+    let flake = replace_user_settings_block(&payload.flake, &manifest.render_settings()?)?;
+    // Persist desired preferences before system changes, without marking success.
+    manifest.save(&inspection.kit_root)?;
 
     if inspection.nix_state == NixState::Absent {
         let installer = installer.as_ref().ok_or("missing Nix installer")?;
@@ -583,13 +565,10 @@ fn execute_macos_setup(
     }
     run_darwin_activation(&nix, &inspection.config_dir)?;
 
-    InstallationState {
-        schema_version: 1,
-        platform: "darwin".to_owned(),
-        version: args.version.clone(),
-        config_dir: inspection.config_dir.clone(),
-    }
-    .save(&inspection.kit_root)?;
+    manifest.status.managed = true;
+    manifest.status.bundle_version = Some(args.version.clone());
+    manifest.status.cli_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    manifest.save(&inspection.kit_root)?;
 
     println!(
         "Builder Kit macOS configuration written to {}",
@@ -621,39 +600,20 @@ impl MacosPayload {
     }
 }
 
-#[derive(Debug)]
-struct UserSettings {
-    username: String,
-    home_directory: PathBuf,
-    full_name: String,
-    email: String,
-}
-
-impl UserSettings {
-    fn to_nix_block(&self) -> String {
-        format!(
-            "# BEGIN BUILDER-KIT USER SETTINGS\n      builderKit = {{\n        settingsSchemaVersion = 1;\n        hostName = \"builderkit-mac\";\n\n        user = {{\n          username = \"{}\";\n          homeDirectory = \"{}\";\n          fullName = \"{}\";\n          email = \"{}\";\n        }};\n\n        git.defaultBranch = \"main\";\n      }};\n      # END BUILDER-KIT USER SETTINGS",
-            escape_nix_string(&self.username),
-            escape_nix_string(&self.home_directory.display().to_string()),
-            escape_nix_string(&self.full_name),
-            escape_nix_string(&self.email),
-        )
-    }
-}
-
-fn prompt_user_settings(
+fn prompt_installation(
     username: &str,
     home_directory: &Path,
-) -> Result<UserSettings, Box<dyn Error>> {
+) -> Result<Installation, Box<dyn Error>> {
     let full_name = prompt_required("Full name")?;
     let email = prompt_required("Git email")?;
-
-    Ok(UserSettings {
-        username: username.to_owned(),
-        home_directory: home_directory.to_path_buf(),
-        full_name,
-        email,
-    })
+    Ok(Installation::new(
+        username.to_owned(),
+        User {
+            home_directory: home_directory.to_path_buf(),
+            full_name,
+            email,
+        },
+    ))
 }
 
 fn prompt_required(label: &str) -> Result<String, Box<dyn Error>> {
@@ -804,13 +764,13 @@ fn apply_macos_update(
     inspection: &MacosSetupInspection,
     args: &UpdateArgs,
     update: &ResolvedUpdate,
+    mut manifest: Installation,
 ) -> Result<(), Box<dyn Error>> {
     let payload = release::prepare_payload(&inspection.kit_root, &update.version)?;
     let current_flake_path = inspection.config_dir.join("flake.nix");
     let current_lock_path = inspection.config_dir.join("flake.lock");
-    let current_flake = std::fs::read_to_string(&current_flake_path)?;
-    let user_settings = extract_user_settings_block(&current_flake)?;
-    let candidate_flake = replace_user_settings_block(&payload.flake, &user_settings)?;
+    let candidate_flake =
+        replace_user_settings_block(&payload.flake, &manifest.render_settings()?)?;
 
     let backup_dir = create_backup(inspection)?;
     write_atomically(&current_flake_path, candidate_flake.as_bytes())?;
@@ -854,15 +814,27 @@ fn apply_macos_update(
         return Ok(());
     }
 
-    InstallationState {
-        schema_version: 1,
-        platform: "darwin".to_owned(),
-        version: update.version.clone(),
-        config_dir: inspection.config_dir.clone(),
-    }
-    .save(&inspection.kit_root)?;
+    manifest.status.bundle_version = Some(update.version.clone());
+    manifest.save(&inspection.kit_root)?;
 
     println!("Builder Kit updated to {}", update.version);
+    Ok(())
+}
+
+fn ensure_manifest_user(
+    manifest: &Installation,
+    inspection: &MacosSetupInspection,
+) -> Result<(), Box<dyn Error>> {
+    let user = manifest
+        .spec
+        .users
+        .get(&inspection.current_user)
+        .ok_or("installation spec must target the current macOS login user")?;
+    if user.home_directory != inspection.home_dir {
+        return Err(
+            "installation homeDirectory must match the current macOS home directory".into(),
+        );
+    }
     Ok(())
 }
 
@@ -882,6 +854,10 @@ fn create_backup(inspection: &MacosSetupInspection) -> Result<PathBuf, Box<dyn E
     std::fs::copy(
         inspection.config_dir.join("flake.lock"),
         backup_dir.join("flake.lock"),
+    )?;
+    std::fs::copy(
+        Installation::path(&inspection.kit_root),
+        backup_dir.join("installation.yaml"),
     )?;
     Ok(backup_dir)
 }
@@ -942,19 +918,22 @@ fn calver_gt(left: &str, right: &str) -> bool {
 
 fn macos_update_plan(
     inspection: &MacosSetupInspection,
-    installed: &InstallationState,
+    installed: &Installation,
     update: &ResolvedUpdate,
     args: &UpdateArgs,
 ) -> Plan {
     let confirmed = args.yes || args.check || args.dry_run;
     let mut lines = vec![
-        format!("Current Builder Kit version: {}.", installed.version),
-        format!("Selected Builder Kit version: {}.", update.version),
         format!(
-            "Use configuration URL {}.",
-            release::configuration_url(&update.version).expect("validated release version")
+            "Current Builder Kit version: {}.",
+            installed
+                .status
+                .bundle_version
+                .as_deref()
+                .unwrap_or("not activated")
         ),
-        "Preview: trust GitHub/HTTPS; no signatures or hash checks are performed.".to_owned(),
+        format!("Selected Builder Kit version: {}.", update.version),
+        format!("Use releases from {}.", release::REPOSITORY_URL),
     ];
     if args.check {
         lines.push("Check whether the requested release is available WITHOUT downloading or modifying files.".to_owned());
@@ -965,7 +944,7 @@ fn macos_update_plan(
                 "Back up current flake files under {}.",
                 inspection.kit_root.join("backups").display()
             ),
-            "Preserve the existing Builder Kit user settings block.".to_owned(),
+            "Apply preferences from ~/.kit/installation.yaml.".to_owned(),
             "Replace flake.nix and flake.lock atomically and validate the candidate flake."
                 .to_owned(),
             if args.no_activate {
@@ -1032,15 +1011,15 @@ fn macos_setup_plan(inspection: &MacosSetupInspection, args: &SetupArgs) -> Plan
         format!(
             "Download release {} from {}.",
             args.version,
-            release::configuration_url(&args.version).expect("validated release version")
+            release::REPOSITORY_URL
         ),
-        "Preview: trust GitHub/HTTPS; no signatures or hash checks are performed.".to_owned(),
     ];
 
     if args.download_only {
         lines.push(format!(
-            "Download {} if Nix is absent; retain download files only.",
-            release::NIX_INSTALLER_URL
+            "Download Nix installer {} from {} if Nix is absent; retain download files only.",
+            release::NIX_INSTALLER_VERSION,
+            release::NIX_INSTALLER_REPOSITORY_URL
         ));
         lines.push("Stop WITHOUT installing Nix, activating configuration, collecting identity, or writing installation state.".to_owned());
         return Plan {
@@ -1058,7 +1037,7 @@ fn macos_setup_plan(inspection: &MacosSetupInspection, args: &SetupArgs) -> Plan
     match inspection.nix_state {
         NixState::Absent => {
             lines.push(
-                format!("Download and run upstream Nix installer {} from {}; administrator authentication may be required.", release::NIX_INSTALLER_VERSION, release::NIX_INSTALLER_URL),
+                format!("Download and run upstream Nix installer {} from {}; administrator authentication may be required.", release::NIX_INSTALLER_VERSION, release::NIX_INSTALLER_REPOSITORY_URL),
             );
         }
         NixState::Present => {
@@ -1090,8 +1069,8 @@ fn macos_setup_plan(inspection: &MacosSetupInspection, args: &SetupArgs) -> Plan
     }
 
     lines.extend([
-        "Collect student Git identity and tool preferences without storing secrets.".to_owned(),
-        "Write those values only into the marked Builder Kit user settings block.".to_owned(),
+        "Collect Git identity and tool preferences.".to_owned(),
+        "Write collected information to ~/.kit/installation.yaml.".to_owned(),
         if args.no_activate {
             "Validate configuration WITHOUT activation or marking installation complete.".to_owned()
         } else {
@@ -1128,7 +1107,10 @@ fn setup_plan(platform: HostPlatform, version: &str, confirmed: bool) -> Plan {
         ],
         HostPlatform::Macos => vec![
             "Detect the current macOS account and existing Nix state.".to_owned(),
-            format!("Download explicitly requested release {version} from GitHub over HTTPS."),
+            format!(
+                "Download release {version} from {}.",
+                release::REPOSITORY_URL
+            ),
             "Install upstream Nix only if no supported Nix installation exists.".to_owned(),
             "Create ~/.kit/nix/flake.nix and flake.lock from the requested release.".to_owned(),
             "Activate nix-darwin and Home Manager for the current macOS user.".to_owned(),
@@ -1310,6 +1292,11 @@ mod tests {
         assert!(plan.contains("Stop WITHOUT installing Nix"));
         assert!(!plan.contains("Install the kit command"));
         assert!(!plan.contains("Validate and activate"));
+        assert!(plan.contains(release::REPOSITORY_URL));
+        assert!(!plan.contains("/releases/download/"));
+        assert!(!plan.contains("HTTPS"));
+        assert!(!plan.contains("trust"));
+        assert!(!plan.contains("settings block"));
     }
 
     #[test]

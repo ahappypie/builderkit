@@ -8,7 +8,7 @@
         email = builderKit.user.email;
       };
 
-      init.defaultBranch = builderKit.git.defaultBranch;
+      init.defaultBranch = "main";
     };
   };
 }

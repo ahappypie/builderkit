@@ -12,10 +12,12 @@ use tempfile::NamedTempFile;
 use crate::MacosPayload;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub const REPOSITORY_URL: &str = "https://github.com/ahappypie/builderkit";
 const RELEASE_BASE: &str = "https://github.com/ahappypie/builderkit/releases/download";
-pub const NIX_INSTALLER_VERSION: &str = "2.35.3";
+pub const NIX_INSTALLER_REPOSITORY_URL: &str = "https://github.com/NixOS/nix-installer";
+pub const NIX_INSTALLER_VERSION: &str = "2.35.6";
 pub const NIX_INSTALLER_URL: &str =
-    "https://github.com/NixOS/nix-installer/releases/download/2.35.3/nix-installer-aarch64-darwin";
+    "https://github.com/NixOS/nix-installer/releases/download/2.35.6/nix-installer-aarch64-darwin";
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
 
@@ -109,7 +111,7 @@ fn prepare_payload_with(
     // both the download and archive validation succeed.
     fs::create_dir_all(root)?;
     let temporary = NamedTempFile::new_in(root)?;
-    println!("Downloading {url}");
+    println!("Downloading Builder Kit {version} from {REPOSITORY_URL}");
     fetch(&url, temporary.path())?;
     // Never extract arbitrary archive paths onto the filesystem.
     let payload = read_payload(temporary.path())?;
@@ -121,7 +123,9 @@ fn prepare_payload_with(
 pub fn prepare_installer(directory: &Path) -> Result<PathBuf> {
     fs::create_dir_all(directory)?;
     let temporary = NamedTempFile::new_in(directory)?;
-    println!("Downloading {NIX_INSTALLER_URL}");
+    println!(
+        "Downloading Nix installer {NIX_INSTALLER_VERSION} from {NIX_INSTALLER_REPOSITORY_URL}"
+    );
     download(NIX_INSTALLER_URL, temporary.path())?;
     let destination = directory.join(format!(
         "nix-installer-{NIX_INSTALLER_VERSION}-aarch64-darwin"
