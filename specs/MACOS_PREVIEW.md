@@ -13,9 +13,12 @@ and platform specifications for this preview only.
 The CLI and configuration bundle have independent release lifecycles:
 
 - `.github/workflows/kit-release.yml`: `kit/MAJOR.MINOR.PATCH` tags build and
-  publish only `kit-darwin-aarch64`. The SemVer suffix must match the version in
-  `rust/kit/Cargo.toml`. Tags such as `kit/0.0.3-preview.1` create GitHub
-  prereleases.
+  publish `kit-darwin-aarch64` and `kit-windows-x86_64.exe`, each with a SHA-256
+  checksum file. Matrix builds use zigbuild for macOS ARM64 and cargo-xwin for
+  Windows x86_64; one publication job creates the shared release after both pass.
+  The SemVer suffix must match the version in `rust/kit/Cargo.toml`. Tags such as
+  `kit/0.0.3-preview.1` create GitHub prereleases. Binary execution is tested
+  separately on the target hosts, not on the cross-build Linux runner.
 - `.github/workflows/bundle-release.yml`: `bundle/YYYY.MM.PATCH` tags assemble,
   check, and package Darwin and Windows (WSL) flake bundles in a platform matrix.
   A single publication job creates one GitHub Release containing both bundles
