@@ -248,7 +248,35 @@ its own explicit confirmation and data-loss policy.
 - End-to-end tests run only on an isolated Windows machine/VM with WSL 2 and
   virtualization support; macOS validation is not Windows qualification.
 
-## 9. Acceptance criteria
+## 9. Implementation progress
+
+The initial host adapter lives in `rust/kit/src/windows.rs` within the existing
+`kit` executable. It currently implements native x86_64 qualification, read-only
+WSL version/status/distribution probes, UTF-8/UTF-16 output decoding, conservative
+optional-feature detection, and prerequisite enablement through a fixed elevated
+Windows command. Enabled-but-unhealthy or unrecognized existing installs stop
+without automatic repair. An existing `Builder-Kit` registration is refused.
+
+After prerequisite installation, setup stops for a rerun. Restart-required
+outcomes use process exit code 3010; the CLI never restarts Windows itself.
+Image/bundle downloads are now implemented. The pinned bootstrap image is
+NixOS-WSL `2611.7.3`, asset `nixos.wsl` (native x86_64). The bundle asset is
+`builderkit-wsl-<CalVer>.tar.gz` under the corresponding `bundle/<CalVer>` GitHub
+release; that asset must be published before testing downloads. The current
+Darwin-only release workflow does not publish WSL bundles yet.
+
+`kit setup --version <CalVer> --download-only` retains the validated bundle and
+upstream image without registration, manifest creation, or installed CLI changes.
+Normal setup enables missing prerequisites first and stops for a rerun, or, once
+ready, downloads artifacts and stops explicitly before registration. Downloads
+use temporary files and retain previous artifacts on failed replacement. Image
+validation checks only the initial gzip/tar entry; complete installation validity
+must be checked by WSL when provisioning is added. Manifest extensions,
+registration, and Linux provisioning are not implemented yet. Windows runtime behavior
+must be qualified on the separate physical Windows test machine; unit tests use
+mock command outputs only. Existing macOS setup/update dispatch is unchanged.
+
+## 10. Acceptance criteria
 
 1. A clean supported Windows user downloads only `kit.exe` and runs setup.
 2. Missing prerequisites request appropriate elevation and stop for restart when

@@ -17,6 +17,8 @@ mod installation;
 
 mod release;
 mod self_update;
+mod windows;
+mod windows_download;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Builder Kit host setup and update tool")]
@@ -175,7 +177,12 @@ impl Plan {
 fn main() {
     if let Err(error) = run() {
         eprintln!("kit: {error}");
-        std::process::exit(1);
+        let code = if error.is::<windows::RestartRequired>() {
+            3010
+        } else {
+            1
+        };
+        std::process::exit(code);
     }
 }
 
@@ -204,18 +211,7 @@ fn setup(platform: HostPlatform, args: &SetupArgs) -> Result<(), Box<dyn Error>>
 }
 
 fn setup_windows(args: &SetupArgs) -> Result<(), Box<dyn Error>> {
-    let plan = setup_plan(
-        HostPlatform::Windows,
-        &args.version,
-        args.yes || args.dry_run,
-    );
-    print!("{}", plan.render());
-
-    if args.dry_run {
-        Ok(())
-    } else {
-        Err("Windows setup execution is not implemented yet".into())
-    }
+    windows::setup(args)
 }
 
 fn setup_macos(args: &SetupArgs) -> Result<(), Box<dyn Error>> {
