@@ -296,10 +296,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kit-agent"
-version = "0.0.1"
-
-[[package]]
 name = "kit-assembler"
 version = "0.0.1"
 dependencies = [

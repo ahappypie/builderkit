@@ -1,5 +1,10 @@
 # Builder Kit Host CLI Specification
 
+> Current contracts: [WINDOWS.md](WINDOWS.md) defines upstream-image Windows
+> provisioning through direct `wsl.exe --exec` operations; [INSTALLATION.md](INSTALLATION.md)
+> defines YAML preferences and the current release trust model. These supersede
+> older signing, state-layout, and settings-preservation proposals below.
+>
 > Preview override: [MACOS_PREVIEW.md](MACOS_PREVIEW.md) defines the current
 > explicit-version download workflow. Signing, hashes, manifests, channels, and
 > latest-release resolution described below are not implemented in the preview;
@@ -139,7 +144,7 @@ At minimum, a manifest declares:
 - publication timestamp
 - supported host platform and architecture payloads
 - SHA-256 digest and size of every payload
-- WSL image release and agent protocol version
+- pinned upstream NixOS-WSL image release, architecture, and supported WSL version
 - macOS flake and lock artifact versions
 - upstream Nix installer version, URL, architecture, and digest
 - supported settings schema range

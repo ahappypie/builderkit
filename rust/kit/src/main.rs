@@ -1108,7 +1108,7 @@ fn setup_plan(platform: HostPlatform, version: &str, confirmed: bool) -> Plan {
             format!("Use explicitly requested release {version}."),
             "Windows setup execution is not implemented yet.".to_owned(),
             "Install the image as the Builder Kit WSL distribution.".to_owned(),
-            "Configure the Linux user declaratively through the WSL agent.".to_owned(),
+            "Configure the Linux user declaratively through wsl.exe --exec.".to_owned(),
         ],
         HostPlatform::Macos => vec![
             "Detect the current macOS account and existing Nix state.".to_owned(),
@@ -1156,7 +1156,7 @@ fn update_plan(platform: HostPlatform, version: &str, check_only: bool, confirme
             "Back up the current flake and lock file before replacement.".to_owned(),
             "Validate the candidate configuration before activation.".to_owned(),
             match platform {
-                HostPlatform::Windows => "Apply the update through the WSL agent.".to_owned(),
+                HostPlatform::Windows => "Apply the update through wsl.exe --exec.".to_owned(),
                 HostPlatform::Macos => "Apply the update through nix-darwin.".to_owned(),
                 HostPlatform::Unsupported => {
                     "Stop without changing this machine because the host platform is unsupported."

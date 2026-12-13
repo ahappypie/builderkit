@@ -45,10 +45,4 @@ build-kit-macos-aarch64:
     CARGO_TARGET_DIR=target/macos-dist cargo zigbuild -p kit --locked --release --target aarch64-apple-darwin
     #@if /usr/bin/otool -l target/macos-dist/aarch64-apple-darwin/release/kit | grep -q /nix/store; then echo "ERROR: macOS binary references /nix/store" >&2; exit 1; fi
 
-# Build the Linux WSL agent with zig as the linker.
-zigbuild-agent-linux-x86_64:
-    just zigbuild kit-agent x86_64-unknown-linux-gnu
-
-zigbuild-all: zigbuild-agent-linux-x86_64
-
-crossbuild-all: xwin-kit-windows-all build-kit-macos-aarch64 zigbuild-all
+crossbuild-all: xwin-kit-windows-all build-kit-macos-aarch64
