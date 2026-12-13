@@ -1,0 +1,109 @@
+name: Flake bundle release
+
+on:
+  push:
+    tags:
+      - "bundle/[0-9][0-9][0-9][0-9].[0-9][0-9].*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bundle-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-version:
+    runs-on: ubuntu-26.04-arm
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Verify CalVer
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#bundle/}"
+          if ! [[ "$version" =~ ^[0-9]{4}\.(0[1-9]|1[0-2])\.[0-9]+$ ]]; then
+            echo "Tag must use bundle/YYYY.MM.PATCH" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build-bundle:
+    needs: validate-version
+    runs-on: ubuntu-26.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [darwin, wsl]
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      BUNDLE_VERSION: ${{ needs.validate-version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Assemble bundle from tag
+        run: nix develop --no-update-lock-file -c just assemble "$PLATFORM"
+
+      - name: Check bundle without changing locks or building target systems
+        run: nix flake check --no-update-lock-file --all-systems --no-build "path:$PWD/dist/$PLATFORM"
+
+      - name: Package bundle
+        run: |
+          archive="builderkit-${PLATFORM}-${BUNDLE_VERSION}.tar.gz"
+          tar -C "dist/$PLATFORM" -czf "$archive" flake.nix flake.lock
+          sha256sum "$archive" > "$archive.sha256"
+
+      - name: Upload bundle for publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bundle-${{ matrix.platform }}
+          path: |
+            builderkit-${{ matrix.platform }}-${{ env.BUNDLE_VERSION }}.tar.gz
+            builderkit-${{ matrix.platform }}-${{ env.BUNDLE_VERSION }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [validate-version, build-bundle]
+    runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: write
+    steps:
+      - name: Download both bundles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Verify checksums
+        working-directory: release-assets
+        env:
+          BUNDLE_VERSION: ${{ needs.validate-version.outputs.version }}
+        run: |
+          sha256sum --check "builderkit-darwin-${BUNDLE_VERSION}.tar.gz.sha256"
+          sha256sum --check "builderkit-wsl-${BUNDLE_VERSION}.tar.gz.sha256"
+
+      - name: Publish both bundles in one release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_VERSION: ${{ needs.validate-version.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Builder Kit $BUNDLE_VERSION" \
+            --notes "Builder Kit Darwin and Windows (WSL) flake bundles for $BUNDLE_VERSION." \
+            "builderkit-darwin-${BUNDLE_VERSION}.tar.gz" \
+            "builderkit-darwin-${BUNDLE_VERSION}.tar.gz.sha256" \
+            "builderkit-wsl-${BUNDLE_VERSION}.tar.gz" \
+            "builderkit-wsl-${BUNDLE_VERSION}.tar.gz.sha256"
