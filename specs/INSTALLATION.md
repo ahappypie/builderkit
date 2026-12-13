@@ -50,12 +50,37 @@ separate compatibility axes.
   restoration does not undo partially completed macOS activation side effects.
 - `kit` remains independent of Nix at `~/.local/bin/kit`.
 
-## CLI self-update (next increment)
+## CLI self-update
 
-`status.cliVersion` currently records the executable installed during setup.
-Updates currently update the configuration bundle only. CLI release selection,
-compatibility metadata, download, and atomic binary replacement must be added
-before update may advance `status.cliVersion`.
+Bundle updates and executable updates are independent:
+
+```sh
+kit update --version 2026.09.0
+kit self-update --version 0.0.5
+kit self-update --version 0.0.5 --check
+kit self-update --version 0.0.5 --dry-run
+kit self-update --version 0.0.5 --yes
+```
+
+Self-update requires an existing YAML installation manifest and regular-file
+`~/.local/bin/kit`. Currently only native ARM64 macOS is supported. The command
+uses exact SemVer tags `kit/<version>` and the `kit-darwin-aarch64` release asset,
+not bundle CalVer tags. It does not resolve `latest` or allow downgrades relative
+to the running or recorded installed CLI version.
+
+After confirmation, the executable is downloaded to a temporary sibling file and
+checked for an ARM64 Mach-O executable header. This is a format sanity check, not
+an authenticity check or execution test. Both the old binary and manifest are
+retained under a unique `~/.kit/backups/self-update-*` directory before atomic
+binary replacement. Only `status.cliVersion` changes; bundle versions, preferences,
+and flake files remain untouched. No Nix invocation, activation, or GC occurs.
+The running process finishes with the old executable; the next invocation uses
+the replacement. If saving status fails, the previous binary is restored.
+
+`--check` performs only a release availability request; `--dry-run` makes no
+network requests. Neither writes files. End-to-end execution of downloaded
+binaries is qualified separately in a clean macOS VM. Cross-version manifest
+compatibility metadata is not yet published by the CLI release workflow.
 
 ## Release trust
 

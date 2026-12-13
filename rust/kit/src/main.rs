@@ -16,6 +16,7 @@ use installation::{Installation, User};
 mod installation;
 
 mod release;
+mod self_update;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Builder Kit host setup and update tool")]
@@ -31,6 +32,9 @@ enum Command {
 
     /// Check for or apply a Builder Kit update.
     Update(UpdateArgs),
+
+    /// Update the kit executable without changing the development environment.
+    SelfUpdate(self_update::Args),
 
     /// Stop Builder Kit from managing this environment.
     Eject(EjectArgs),
@@ -182,6 +186,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Setup(args) => setup(platform, &args),
         Command::Update(args) => update(platform, &args),
+        Command::SelfUpdate(args) => self_update::run(platform, &args),
         Command::Eject(args) => eject(platform, &args),
     }
 }
