@@ -13,11 +13,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-macos:
+  build:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-aarch64
+            recipe: build-kit-macos-aarch64
+            binary: target/macos-dist/aarch64-apple-darwin/release/kit
+            asset: kit-darwin-aarch64
+          - platform: windows-x86_64
+            recipe: xwin-kit-windows-x86_64
+            binary: target/x86_64-pc-windows-msvc/release/kit.exe
+            asset: kit-windows-x86_64.exe
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,22 +53,70 @@ jobs:
       - name: Test
         run: nix develop -c just test
 
-      - name: Build portable binary with zigbuild
-        run: nix develop -c just build-kit-macos-aarch64
+      - name: Build portable binary
+        env:
+          BUILD_RECIPE: ${{ matrix.recipe }}
+        run: nix develop -c just "$BUILD_RECIPE"
 
-      - name: Package and inspect macOS binary
+      - name: Package and inspect binary
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BINARY: ${{ matrix.binary }}
+          ASSET: ${{ matrix.asset }}
         run: |
           mkdir -p dist
-          cp target/macos-dist/aarch64-apple-darwin/release/kit dist/kit-darwin-aarch64
-          # This is a Linux runner: inspect the cross-built binary, do not execute it.
-          description="$(file --brief dist/kit-darwin-aarch64)"
+          cp "$BINARY" "dist/$ASSET"
+          # Inspect cross-built binaries on Linux; never execute them here.
+          description="$(file --brief "dist/$ASSET")"
           printf '%s\n' "$description"
-          if [[ "$description" != "Mach-O 64-bit arm64 executable"* ]]; then
-            echo "Expected an ARM64 macOS executable" >&2
-            exit 1
-          fi
+          case "$PLATFORM" in
+            darwin-aarch64)
+              if [[ "$description" != "Mach-O 64-bit arm64 executable"* ]]; then
+                echo "Expected an ARM64 macOS executable" >&2
+                exit 1
+              fi
+              ;;
+            windows-x86_64)
+              if [[ "$description" != "PE32+"* || "$description" != *"x86-64"* ]]; then
+                echo "Expected an x86_64 Windows PE executable" >&2
+                exit 1
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
+          (cd dist && sha256sum "$ASSET" > "$ASSET.sha256")
 
-      - name: Publish binary
+      - name: Upload binary for publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kit-${{ matrix.platform }}
+          path: |
+            dist/${{ matrix.asset }}
+            dist/${{ matrix.asset }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: write
+    steps:
+      - name: Download both binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: kit-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Verify checksums
+        working-directory: release-assets
+        run: |
+          sha256sum --check kit-darwin-aarch64.sha256
+          sha256sum --check kit-windows-x86_64.exe.sha256
+
+      - name: Publish binaries
+        working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -70,4 +128,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --generate-notes "${prerelease[@]}" \
             --title "kit $version" \
-            dist/kit-darwin-aarch64
+            kit-darwin-aarch64 \
+            kit-darwin-aarch64.sha256 \
+            kit-windows-x86_64.exe \
+            kit-windows-x86_64.exe.sha256
