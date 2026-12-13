@@ -83,9 +83,13 @@ pub(crate) fn check_url_available(url: &str) -> Result<()> {
 }
 
 pub(crate) fn download(url: &str, destination: &Path) -> Result<()> {
+    download_with_limit(url, destination, DOWNLOAD_LIMIT)
+}
+
+pub(crate) fn download_with_limit(url: &str, destination: &Path, limit: u64) -> Result<()> {
     let status = curl(url)?
         .arg("--max-filesize")
-        .arg(DOWNLOAD_LIMIT.to_string())
+        .arg(limit.to_string())
         .arg("--output")
         .arg(destination)
         .status()?;
@@ -93,7 +97,7 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<()> {
         return Err(format!("download failed: {url} ({status})").into());
     }
     let size = fs::metadata(destination)?.len();
-    if size == 0 || size > DOWNLOAD_LIMIT {
+    if size == 0 || size > limit {
         return Err("download is empty or exceeds the preview size limit".into());
     }
     Ok(())
@@ -137,7 +141,7 @@ pub fn prepare_installer(directory: &Path) -> Result<PathBuf> {
     Ok(destination)
 }
 
-fn read_payload(path: &Path) -> Result<MacosPayload> {
+pub(crate) fn read_payload(path: &Path) -> Result<MacosPayload> {
     let decoder =
         flate2::read::GzDecoder::new(fs::File::open(path)?).take(2 * FILE_LIMIT + 1024 * 1024);
     let mut archive = tar::Archive::new(decoder);

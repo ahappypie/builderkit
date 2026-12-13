@@ -4,7 +4,7 @@
 
 Builder Kit maintainers need normal modular Nix source organization while students need one readable configuration file. This specification defines a native, typed release assembler that compiles the maintainer source tree into two release-ready generated flakes:
 
-- a WSL/NixOS flake embedded in the Builder Kit WSL image;
+- a WSL/NixOS flake downloaded separately and applied to an upstream NixOS-WSL image;
 - a macOS/nix-darwin flake downloaded by the Builder Kit CLI.
 
 The assembler is a Rust tool. It does not attempt to implement the Nix module system or perform general semantic Nix-module merging.
@@ -17,7 +17,7 @@ Maintainers author Builder Kit in separated, reviewable source fragments with cl
 
 ```text
 common/                 # shared Home Manager and product behavior
-platforms/wsl/          # NixOS-WSL and WSL agent/image settings
+platforms/wsl/          # NixOS-WSL integration and declarative user settings
 platforms/darwin/       # nix-darwin and macOS settings
 fragments/              # deliberate embed-ready Nix sections
 release.toml            # typed release contract
@@ -38,7 +38,7 @@ builderKit = {
 
 The generated output is deliberately formatted, commented, and readable. It must never be minified, obfuscated, or a custom Builder Kit DSL.
 
-The user settings block is the only region Builder Kit’s setup and update automation preserves/migrates. The remaining flake content is versioned managed implementation.
+Setup and update render the user settings block from the YAML installation manifest's spec, as defined in [INSTALLATION.md](INSTALLATION.md). Direct generated-flake edits are not preserved. [WINDOWS.md](WINDOWS.md) defines application to an upstream WSL image, not a Builder Kit image build.
 
 ## 3. Technology choice
 
@@ -83,7 +83,7 @@ builderkit/
 │   └── platforms/
 │       ├── wsl/
 │       │   ├── system.nix
-│       │   └── image.nix
+│       │   └── users.nix
 │       └── darwin/
 │           └── system.nix
 ├── release.toml
@@ -183,16 +183,15 @@ The managed implementation hash is computed over a canonical defined range and r
 
 The WSL generated flake must:
 
-- define the NixOS configuration target used to build Builder Kit’s image;
+- define the stable NixOS configuration target used by the Windows CLI;
 - import NixOS-WSL and Home Manager NixOS modules;
 - enable WSL integration;
 - configure a bootstrap/recovery path and staged student-user migration model;
-- set `wsl.tarball.configPath = ./.;` so the completed generated flake and lock file are copied into `/etc/nixos` in the image;
-- include the source-built `kit-agent` in the image closure;
-- define only release-owned WSL metadata and first-run behavior;
+- remain complete with no maintainer source paths required at runtime;
+- support direct CLI provisioning through fixed `wsl.exe --exec` commands;
 - use the release-pinned inputs represented by its adjacent lock file.
 
-The resulting `dist/wsl` directory is the source used by release CI to build the `.wsl` image.
+The resulting `dist/wsl` directory is packaged as the WSL flake bundle. The Windows CLI downloads a pinned upstream `nixos.wsl` separately and places the rendered flake and lock in `/etc/nixos`. Builder Kit does not build its own image, and `wsl.tarball.configPath` is not required for provisioning.
 
 ### 7.2 Darwin artifact
 
@@ -217,7 +216,7 @@ Dependency release requirements:
 
 - generated flake source hash matches the previous release;
 - only `flake.lock` changes for each platform payload;
-- WSL image is rebuilt and tested from the new WSL lock graph;
+- WSL configuration is evaluated and qualified against the pinned upstream image;
 - release metadata declares the update class as `dependency`.
 
 ### 8.2 Feature releases
@@ -245,7 +244,7 @@ For every render:
 5. Verify markers occur exactly once and in correct order.
 6. Assert required platform structure through parser-aware checks and/or targeted Nix evaluation:
     - WSL output declares the expected NixOS target;
-    - WSL output includes `wsl.tarball.configPath = ./.;`;
+    - WSL output is self-contained and can be installed at `/etc/nixos`;
     - WSL output has NixOS-WSL and Home Manager integration;
     - Darwin output declares the expected Darwin target;
     - Darwin output has nix-darwin and Home Manager integration;
@@ -254,7 +253,7 @@ For every render:
 8. Write generated files atomically.
 9. Run `nix flake check` and target-specific evaluation where the release build environment supports it.
 
-The release CI additionally builds the WSL image from `dist/wsl`, verifies that `/etc/nixos/flake.nix` and `/etc/nixos/flake.lock` are present in the result, and runs platform-qualified checks for macOS targets.
+Isolated Windows integration tests install the pinned upstream image, apply the generated WSL bundle, and verify `/etc/nixos/flake.nix`, `/etc/nixos/flake.lock`, and normal student-user launch. macOS activation is tested separately in an isolated environment.
 
 ## 10. Settings parsing and migrations
 
@@ -291,8 +290,8 @@ It does not provision student machines, upload releases, create users, invoke WS
 1. Maintainers can evolve shared, WSL-only, and Darwin-only configuration in separated source files.
 2. The assembler produces exactly two complete, readable, platform-specific generated flakes with adjacent lock files.
 3. A student can inspect and edit a single flake file without requiring the maintainer source tree.
-4. WSL output reliably copies its flake and lock file into `/etc/nixos` when built into an image.
+4. WSL output works when installed into `/etc/nixos` by the CLI on the pinned upstream image.
 5. Render failures, Nix syntax errors, missing markers, wrong platform imports, and invalid manifest data fail CI before publication.
-6. The generated artifact itself is evaluated and tested, including WSL image construction.
+6. The generated artifact itself is evaluated and tested, including WSL provisioning on the upstream image.
 7. Lock-only releases do not modify generated flake text; feature releases preserve or explicitly migrate the user settings block.
 8. No part of the assembler attempts general semantic Nix module merging or reimplements Nix evaluation.

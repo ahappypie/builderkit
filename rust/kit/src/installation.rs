@@ -42,6 +42,27 @@ pub struct Status {
     pub managed: bool,
     pub bundle_version: Option<String>,
     pub cli_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<WslStatus>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WslStatus {
+    pub distribution: String,
+    pub image_version: String,
+    pub requested_bundle_version: String,
+    pub stage: WslStage,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WslStage {
+    RegistrationPending,
+    Registered,
+    BootstrapConfigured,
+    DefaultUserPending,
+    Complete,
 }
 
 impl Installation {
@@ -55,6 +76,12 @@ impl Installation {
             },
             status: Status::default(),
         }
+    }
+
+    pub fn new_windows(username: String, user: User) -> Self {
+        let mut manifest = Self::new(username, user);
+        "windows".clone_into(&mut manifest.spec.platform);
+        manifest
     }
 
     pub fn path(root: &Path) -> PathBuf {
@@ -81,8 +108,10 @@ impl Installation {
         if self.api_version != API_VERSION || self.kind != KIND {
             return Err("unsupported installation apiVersion or kind".into());
         }
-        if self.spec.platform != "darwin" || self.spec.users.len() != 1 {
-            return Err("Darwin installations require exactly one existing macOS user".into());
+        if !matches!(self.spec.platform.as_str(), "darwin" | "windows")
+            || self.spec.users.len() != 1
+        {
+            return Err("installations require a supported platform and exactly one user".into());
         }
         let (name, user) = self.spec.users.first_key_value().ok_or("missing user")?;
         if name.is_empty()
@@ -91,9 +120,25 @@ impl Installation {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             || user.full_name.trim().is_empty()
             || user.email.trim().is_empty()
-            || !user.home_directory.is_absolute()
+            || (self.spec.platform == "darwin" && !user.home_directory.is_absolute())
         {
             return Err("invalid installation user or home directory".into());
+        }
+        if self.spec.platform == "windows" {
+            validate_linux_username(name)?;
+            if user.home_directory.to_str() != Some(format!("/home/{name}").as_str()) {
+                return Err(
+                    "Windows installations require Linux homeDirectory /home/<username>".into(),
+                );
+            }
+        } else if self.status.wsl.is_some() {
+            return Err("Darwin installation status must not contain WSL state".into());
+        }
+        if let Some(wsl) = &self.status.wsl {
+            crate::release::validate_version(&wsl.requested_bundle_version)?;
+            if wsl.distribution != crate::windows::DISTRO || wsl.image_version.is_empty() {
+                return Err("invalid WSL installation status".into());
+            }
         }
         if let Some(version) = &self.status.bundle_version {
             crate::release::validate_version(version)?;
@@ -134,6 +179,50 @@ impl Installation {
             quote(&user.email)
         ))
     }
+}
+
+pub fn validate_linux_username(name: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && !name.starts_with("nixbld")
+        && !name.starts_with("systemd-")
+        && ![
+            "root",
+            "nixos",
+            "nobody",
+            "daemon",
+            "bin",
+            "sys",
+            "sync",
+            "games",
+            "man",
+            "lp",
+            "mail",
+            "news",
+            "uucp",
+            "proxy",
+            "www-data",
+            "backup",
+            "list",
+            "irc",
+            "gnats",
+            "sshd",
+            "messagebus",
+            "nscd",
+            "polkituser",
+        ]
+        .contains(&name);
+    if !valid {
+        return Err("choose a Linux username of 1–32 lowercase letters, digits, underscores or hyphens, starting with a letter or underscore; system/bootstrap names are reserved".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -191,6 +280,45 @@ mod tests {
         assert!(!rendered.contains("hostName"));
         assert!(rendered.contains("\\${builtins.abort"));
     }
+    #[test]
+    fn windows_uses_linux_home_paths_independent_of_host_os() {
+        let manifest = Installation::new_windows(
+            "student".into(),
+            User {
+                full_name: "Student".into(),
+                email: "student@example.com".into(),
+                home_directory: "/home/student".into(),
+            },
+        );
+        let yaml = serde_yaml_ng::to_string(&manifest).unwrap();
+        let parsed = Installation::parse(&yaml).unwrap();
+        assert!(parsed.render_settings().unwrap().contains("/home/student"));
+        assert_eq!(parsed.spec.platform, "windows");
+    }
+
+    #[test]
+    fn linux_username_policy_rejects_reserved_or_unsafe_names() {
+        for name in [
+            "root",
+            "nixos",
+            "nobody",
+            "messagebus",
+            "nixbld1",
+            "systemd-resolve",
+            "DOMAIN\\user",
+            "Student",
+            "bad;command",
+            "../user",
+            "1user",
+            "",
+        ] {
+            assert!(validate_linux_username(name).is_err(), "{name}");
+        }
+        for name in ["student", "student-1", "student_1"] {
+            assert!(validate_linux_username(name).is_ok());
+        }
+    }
+
     #[test]
     fn rejects_multiple_users_and_relative_homes() {
         let mut manifest = sample();
