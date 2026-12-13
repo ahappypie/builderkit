@@ -32,6 +32,15 @@ through the shared Home Manager configuration; neither is a manifest preference.
 Missing `status` means setup has not completed. Unknown fields, kinds, and API versions are rejected
 before mutation to avoid silently ignoring misspelled preferences.
 
+Windows uses the same envelope with `spec.platform: windows`, one validated
+Linux username, and `homeDirectory: /home/<username>`. Optional `status.wsl`
+records `distribution`, `imageVersion`, `requestedBundleVersion`, and `stage`
+(`registrationPending`, `registered`, `bootstrapConfigured`, `defaultUserPending`,
+or `complete`). Bootstrap activation creates the student environment but retains
+`nixos` as the WSL default user. Registration does not mark installation complete
+or advance the installed bundle version. Only the verified normal student launch
+after the final boot/WSL restart transition sets `managed: true` and bundleVersion. On macOS, `status.wsl` is omitted and is not accepted in a Darwin manifest.
+
 Future API versions must have explicit parsing/conversion support. The manifest
 API version, generated settings schema, bundle CalVer, and CLI version are
 separate compatibility axes.

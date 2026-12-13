@@ -5,7 +5,9 @@
 Students download the native Windows `kit.exe` and run `kit setup`. The CLI enables
 WSL when necessary, downloads a pinned upstream NixOS-WSL base image and a Builder
 Kit flake bundle, collects user information, and initializes the environment.
-Builder Kit does not build or distribute its own WSL image.
+Builder Kit does not build or distribute its own WSL image. The distribution's
+fixed registration name is `builderkit`; customization is not supported yet.
+Shortcuts can target `wsl.exe --distribution builderkit`.
 
 ```text
 Windows host
@@ -94,8 +96,8 @@ macOS's `~/.local/bin` must not be assumed to be on Windows PATH.
 Follow the versioned YAML `Installation` model in [INSTALLATION.md](INSTALLATION.md),
 extended deliberately for `spec.platform: windows`, Linux user preferences, and
 WSL operational status. Record distribution identity, upstream image release,
-bundle version, and CLI version separately. The current Darwin-only parser must
-be extended before Windows setup is implemented.
+bundle version, and CLI version separately. The shared parser supports Darwin
+and Windows specs; Windows home directories are Linux paths, not Windows paths.
 
 No passwords, tokens, API keys, private keys, or other secrets belong in the
 manifest, generated flake, command arguments, or logs. Direct generated-flake
@@ -148,7 +150,7 @@ Register only the intended new distribution, using explicit arguments equivalent
 to:
 
 ```text
-wsl.exe --install --from-file <retained-image> --name Builder-Kit --location <disk-directory>
+wsl.exe --install --from-file <retained-image> --name builderkit --location <disk-directory>
 ```
 
 Any supported no-launch option and upstream first-launch behavior must be tested
@@ -159,7 +161,7 @@ the student account has been successfully created.
 Use root explicitly for provisioning, for example:
 
 ```text
-wsl.exe --distribution Builder-Kit --user root --exec <known-command> <arguments>
+wsl.exe --distribution builderkit --user root --exec <known-command> <arguments>
 ```
 
 Probe readiness using known commands. Back up the upstream `/etc/nixos` flake/config
@@ -255,7 +257,7 @@ The initial host adapter lives in `rust/kit/src/windows.rs` within the existing
 WSL version/status/distribution probes, UTF-8/UTF-16 output decoding, conservative
 optional-feature detection, and prerequisite enablement through a fixed elevated
 Windows command. Enabled-but-unhealthy or unrecognized existing installs stop
-without automatic repair. An existing `Builder-Kit` registration is refused.
+without automatic repair. An existing `builderkit` registration is refused.
 
 After prerequisite installation, setup stops for a rerun. Restart-required
 outcomes use process exit code 3010; the CLI never restarts Windows itself.
@@ -267,14 +269,49 @@ Darwin-only release workflow does not publish WSL bundles yet.
 
 `kit setup --version <CalVer> --download-only` retains the validated bundle and
 upstream image without registration, manifest creation, or installed CLI changes.
-Normal setup enables missing prerequisites first and stops for a rerun, or, once
-ready, downloads artifacts and stops explicitly before registration. Downloads
-use temporary files and retain previous artifacts on failed replacement. Image
-validation checks only the initial gzip/tar entry; complete installation validity
-must be checked by WSL when provisioning is added. Manifest extensions,
-registration, and Linux provisioning are not implemented yet. Windows runtime behavior
-must be qualified on the separate physical Windows test machine; unit tests use
-mock command outputs only. Existing macOS setup/update dispatch is unchanged.
+Normal setup enables missing prerequisites first and stops for a rerun. Once
+ready, it downloads artifacts, collects Linux identity, renders host staging files
+under `%USERPROFILE%\\.kit\\nix`, and saves a Windows manifest with incomplete status.
+It registers the image as `builderkit` at `%USERPROFILE%\\.kit\\wsl` using
+`--no-launch`, then checks UID 0 through an explicit root `--exec id -u` call.
+`status.wsl.stage` advances from `registrationPending` to `registered` only after
+that probe succeeds. `status.wsl.requestedBundleVersion` records intent, while
+`status.bundleVersion` remains unset and `status.managed` remains false.
+
+Setup next backs up `/etc/nixos` to `/etc/nixos.builderkit-backup`, transfers the
+personalized flake and lock via stdin to fixed root-only staging paths, and
+evaluates the bootstrap target and its default user without updating locks. A
+bundle without `x86_64-linux-bootstrap` is rejected before replacing active files.
+`--no-activate` stops after evaluation. Otherwise the CLI installs the files,
+invokes the bootstrap `nixos-rebuild switch`, and verifies the student UID/home.
+Successful bootstrap advances `status.wsl.stage` to `bootstrapConfigured`, but
+leaves `managed: false` and the installed bundle version unset. Rebuild output is
+streamed to the terminal. Failures during replacement/activation restore the
+prior flake files, not partially applied system state; backup files are retained.
+
+Setup now completes the upstream default-user transition: apply the final
+`x86_64-linux` target with `nixos-rebuild boot`, terminate only `builderkit`, launch
+an immediate root `--exec true`, terminate again, then launch without `--user` and
+verify username, UID 1001, and HOME. Only then does `status.wsl.stage` become
+`complete`, `managed` become true, and `bundleVersion` record the selected release.
+
+A rerun with the same `--version` may continue from `bootstrapConfigured` or
+`defaultUserPending`. The CLI requires a matching Windows manifest and verifies
+that both active flake files exactly match host staging before any boot/restart
+operation. Other existing distributions/checkpoints remain refused. `--dry-run`
+only plans continuation; `--no-activate` validates without boot or lifecycle
+changes. Failed default-user migration leaves an incomplete checkpoint and root
+recovery access; it does not unregister the distribution or claim system rollback.
+
+Upstream transition reference:
+<https://nix-community.github.io/NixOS-WSL/how-to/change-username.html>.
+Runtime validation still occurs on the separate Windows test machine.
+
+Downloads use temporary files and retain prior artifacts on failed replacement.
+Image validation checks only the initial gzip/tar entry; complete installation
+validity is checked by WSL during registration. Windows runtime behavior must be
+qualified on the separate physical test machine; unit tests use mock command
+outputs only. Existing macOS setup/update dispatch is unchanged.
 
 ## 10. Acceptance criteria
 

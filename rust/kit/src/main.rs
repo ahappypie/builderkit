@@ -19,6 +19,8 @@ mod release;
 mod self_update;
 mod windows;
 mod windows_download;
+mod windows_finish;
+mod windows_provision;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Builder Kit host setup and update tool")]

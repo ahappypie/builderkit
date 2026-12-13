@@ -1,9 +1,13 @@
 //! Windows host adapter. Tests inject command results; no WSL invocation in tests.
-use crate::{Confirmation, HostPlatform, Plan, SetupArgs};
+use crate::{
+    Confirmation, HostPlatform, Plan, SetupArgs,
+    installation::{Installation, User, WslStage, WslStatus},
+};
 use std::{error::Error, fmt, io, process::Command};
+use std::{fs, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const DISTRO: &str = "Builder-Kit";
+pub(crate) const DISTRO: &str = "builderkit";
 // Fixed script: no identity, path, or user-controlled strings interpolated.
 const ENABLE_WSL: &str = r#"$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath "$env:WINDIR\System32\wsl.exe" -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"#;
 
@@ -18,16 +22,53 @@ impl fmt::Display for RestartRequired {
 }
 impl Error for RestartRequired {}
 
-struct Output {
-    code: i32,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct Output {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
-trait Runner {
+pub(crate) trait Runner {
     fn output(&self, program: &str, args: &[&str]) -> io::Result<Output>;
+    fn input(&self, _program: &str, _args: &[&str], _contents: &[u8]) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "stdin transport not implemented",
+        ))
+    }
+    fn live(&self, program: &str, args: &[&str]) -> io::Result<Output> {
+        self.output(program, args)
+    }
 }
 struct HostRunner;
 impl Runner for HostRunner {
+    fn input(&self, program: &str, args: &[&str], contents: &[u8]) -> io::Result<Output> {
+        use std::io::{Seek, Write};
+        use std::process::Stdio;
+        // File-backed stdin avoids pipe deadlocks, and tee output is discarded so
+        // generated content is not echoed into logs or a pipe that could fill.
+        let mut input = tempfile::tempfile()?;
+        input.write_all(contents)?;
+        input.rewind()?;
+        let output = Command::new(program)
+            .args(args)
+            .stdin(Stdio::from(input))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()?;
+        Ok(Output {
+            code: output.status.code().unwrap_or(-1),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+    fn live(&self, program: &str, args: &[&str]) -> io::Result<Output> {
+        let status = Command::new(program).args(args).status()?;
+        Ok(Output {
+            code: status.code().unwrap_or(-1),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    }
     fn output(&self, program: &str, args: &[&str]) -> io::Result<Output> {
         let output = Command::new(program).args(args).output()?;
         Ok(Output {
@@ -56,6 +97,14 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
     ensure_architecture(native.as_deref(), std::env::consts::ARCH)?;
     let runner = HostRunner;
     let inspection = inspect(&runner)?;
+    if !args.download_only
+        && inspection
+            .distributions
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(DISTRO))
+    {
+        return resume_final_setup(&runner, args, &inspection);
+    }
     let plan = setup_plan(args, &inspection);
     print!("{}", plan.render());
     if args.dry_run {
@@ -84,7 +133,193 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
         );
         return Ok(());
     }
-    Err("Downloads complete; Windows distribution registration and provisioning are not implemented yet. Rerun with --download-only to download without setup.".into())
+    let root = home.join(".kit");
+    if Installation::path(&root).try_exists()? {
+        return Err("an installation manifest already exists; refusing to overwrite installation preferences or resume an unverified distribution".into());
+    }
+    let manifest = prompt_windows_installation()?;
+    stage_and_register(&runner, &root, &downloads, &args.version, manifest)?;
+    crate::windows_provision::bootstrap(&runner, &root, args.no_activate)?;
+    if !args.no_activate {
+        crate::windows_finish::finish(&runner, &root, false)?;
+    }
+    Ok(())
+}
+
+fn resume_final_setup(
+    runner: &impl Runner,
+    args: &SetupArgs,
+    inspection: &Inspection,
+) -> Result<()> {
+    if inspection.state != WslState::Ready {
+        return Err("WSL must be ready before continuing setup".into());
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or("USERPROFILE is not set")?;
+    if !home.is_absolute() {
+        return Err("USERPROFILE must be absolute".into());
+    }
+    let root = home.join(".kit");
+    let manifest = Installation::load(&root)?.ok_or(
+        "builderkit already exists but no installation manifest proves ownership; refusing setup",
+    )?;
+    let status = manifest
+        .status
+        .wsl
+        .as_ref()
+        .ok_or("existing installation has no WSL checkpoint")?;
+    if manifest.spec.platform != "windows"
+        || status.distribution != DISTRO
+        || status.requested_bundle_version != args.version
+        || !matches!(
+            status.stage,
+            WslStage::BootstrapConfigured | WslStage::DefaultUserPending
+        )
+    {
+        return Err("existing distribution is not at a resumable bootstrap checkpoint for this version; refusing to overwrite it".into());
+    }
+    let plan = Plan {
+        title: "Builder Kit Windows setup continuation",
+        platform: HostPlatform::Windows,
+        lines: vec![
+            format!(
+                "Continue requested bundle {} from its bootstrap checkpoint.",
+                args.version
+            ),
+            "Verify the distribution configuration matches host staging before any changes.".into(),
+            if args.no_activate {
+                "Validate final target without activation or restart.".into()
+            } else {
+                "Apply the final boot generation, restart only builderkit, and verify the student launch user and home.".into()
+            },
+        ],
+        confirmation: if args.yes || args.dry_run {
+            Confirmation::NotRequired
+        } else {
+            Confirmation::Standard
+        },
+    };
+    print!("{}", plan.render());
+    if args.dry_run {
+        return Ok(());
+    }
+    if !args.yes && !crate::confirm_standard()? {
+        return Err("setup cancelled".into());
+    }
+    crate::windows_finish::finish(runner, &root, args.no_activate)
+}
+
+fn prompt_windows_installation() -> Result<Installation> {
+    let username = loop {
+        let name = crate::prompt_required("Linux username")?;
+        match crate::installation::validate_linux_username(&name) {
+            Ok(()) => break name,
+            Err(error) => eprintln!("{error}"),
+        }
+    };
+    let full_name = crate::prompt_required("Full name")?;
+    let email = crate::prompt_required("Git email")?;
+    Ok(Installation::new_windows(
+        username.clone(),
+        User {
+            full_name,
+            email,
+            home_directory: format!("/home/{username}").into(),
+        },
+    ))
+}
+
+fn stage_and_register(
+    runner: &impl Runner,
+    root: &Path,
+    downloads: &crate::windows_download::Downloads,
+    version: &str,
+    mut manifest: Installation,
+) -> Result<()> {
+    // Recheck immediately before registration; never adopt an existing name.
+    let inspection = inspect(runner)?;
+    ensure_available(&inspection)?;
+    if inspection.state != WslState::Ready {
+        return Err("WSL prerequisites are no longer ready; registration was not attempted".into());
+    }
+    if Installation::path(root).try_exists()? {
+        return Err("installation manifest already exists; refusing to overwrite it".into());
+    }
+    let disk = root.join("wsl");
+    if disk.try_exists()? {
+        return Err("WSL storage directory already exists; refusing to overwrite it".into());
+    }
+    let image = downloads
+        .image
+        .to_str()
+        .ok_or("image path must be Unicode")?;
+    let location = disk.to_str().ok_or("distribution path must be Unicode")?;
+    let payload = crate::release::read_payload(&downloads.bundle)?;
+    let flake = crate::replace_user_settings_block(&payload.flake, &manifest.render_settings()?)?;
+    let configuration = root.join("nix");
+    if configuration.try_exists()? {
+        return Err(
+            "configuration staging directory already exists; refusing to overwrite it".into(),
+        );
+    }
+    fs::create_dir_all(&configuration)?;
+    crate::write_atomically(&configuration.join("flake.nix"), flake.as_bytes())?;
+    crate::write_atomically(&configuration.join("flake.lock"), payload.lock.as_bytes())?;
+    manifest.status.wsl = Some(WslStatus {
+        distribution: DISTRO.into(),
+        image_version: crate::windows_download::IMAGE_VERSION.into(),
+        requested_bundle_version: version.into(),
+        stage: WslStage::RegistrationPending,
+    });
+    manifest.save(root)?;
+
+    let registered = runner.output(
+        "wsl.exe",
+        &[
+            "--install",
+            "--from-file",
+            image,
+            "--name",
+            DISTRO,
+            "--location",
+            location,
+            "--no-launch",
+        ],
+    )?;
+    ensure_command_success("register upstream NixOS-WSL image", &registered)?;
+    let root_probe = runner.output(
+        "wsl.exe",
+        &[
+            "--distribution",
+            DISTRO,
+            "--user",
+            "root",
+            "--exec",
+            "/run/current-system/sw/bin/id",
+            "-u",
+        ],
+    )?;
+    ensure_command_success("verify root access", &root_probe)?;
+    if decode_output(&root_probe.stdout)?.trim() != "0" {
+        return Err("new WSL distribution did not report UID 0; setup remains incomplete".into());
+    }
+    manifest
+        .status
+        .wsl
+        .as_mut()
+        .ok_or("missing WSL setup status")?
+        .stage = WslStage::Registered;
+    manifest.save(root)?;
+    Ok(())
+}
+
+pub(crate) fn ensure_command_success(operation: &str, output: &Output) -> Result<()> {
+    if output.code != 0 {
+        return Err(format!("could not {operation} (exit {}): {} {}. Setup remains incomplete; retained distribution/files were not deleted. Recovery entry: wsl.exe --distribution {DISTRO} --user root", output.code, decode_output(&output.stdout)?, decode_output(&output.stderr)?).into());
+    }
+    Ok(())
 }
 
 fn ensure_architecture(native: Option<&std::ffi::OsStr>, process_arch: &str) -> Result<()> {
@@ -175,7 +410,7 @@ fn ensure_available(inspection: &Inspection) -> Result<()> {
         .any(|name| name.eq_ignore_ascii_case(DISTRO))
     {
         return Err(
-            "a Builder-Kit distribution already exists; refusing to overwrite or assume ownership"
+            "a builderkit distribution already exists; refusing to overwrite or assume ownership"
                 .into(),
         );
     }
@@ -222,7 +457,7 @@ fn setup_plan(args: &SetupArgs, inspection: &Inspection) -> Plan {
         .any(|name| name.eq_ignore_ascii_case(DISTRO))
     {
         lines.push(
-            "Stop: a Builder-Kit distribution already exists; nothing will be overwritten.".into(),
+            "Stop: a builderkit distribution already exists; nothing will be overwritten.".into(),
         );
     }
     if inspection.state == WslState::Ready || args.download_only {
@@ -237,8 +472,7 @@ fn setup_plan(args: &SetupArgs, inspection: &Inspection) -> Plan {
                 crate::windows_download::IMAGE_VERSION,
                 crate::windows_download::IMAGE_REPOSITORY
             ),
-            "Retain downloads under %USERPROFILE%\\.kit; do not register a distribution yet."
-                .into(),
+            "Retain downloads under %USERPROFILE%\\.kit.".into(),
         ]);
         if args.download_only {
             lines.push(
@@ -246,7 +480,16 @@ fn setup_plan(args: &SetupArgs, inspection: &Inspection) -> Plan {
                     .into(),
             );
         } else {
-            lines.push("Stop after downloads: Windows registration and provisioning are not implemented yet.".into());
+            lines.extend([
+                "Collect Linux username, full name, and Git email; write preferences to the installation manifest.".into(),
+                "Stage the personalized flake and lock under %USERPROFILE%\\.kit\\nix.".into(),
+                "Register the upstream image as builderkit without interactive launch and verify root access.".into(),
+                "Back up /etc/nixos, transfer configuration over stdin, and validate the bootstrap target.".into(),
+                if args.no_activate { "Stop after validation without activation; installation remains incomplete.".into() }
+                else { "Activate the bootstrap configuration and verify the student account; leave nixos as the launch user.".into() },
+                if args.no_activate { "Installation remains incomplete until activation and default-user migration succeed.".into() }
+                else { "Apply the final boot generation, restart only builderkit, and verify the default student user/home before marking setup complete.".into() },
+            ]);
         }
     }
     Plan {
@@ -281,7 +524,7 @@ fn parse_wsl_version(output: &str) -> Option<(u32, u32, u32)> {
         })
 }
 
-fn decode_output(bytes: &[u8]) -> Result<String> {
+pub(crate) fn decode_output(bytes: &[u8]) -> Result<String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.contains(&0) {
         let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
         if !bytes.len().is_multiple_of(2) {
@@ -363,6 +606,120 @@ mod tests {
         assert!(plan.contains("Stop after downloads"));
     }
 
+    fn registration_fixture(root: &Path) -> crate::windows_download::Downloads {
+        let image = root.join("base image.wsl");
+        fs::write(&image, b"mock image; WSL validates this at runtime").unwrap();
+        let bundle = root.join("bundle.tar.gz");
+        let gzip = flate2::write::GzEncoder::new(
+            fs::File::create(&bundle).unwrap(),
+            flate2::Compression::default(),
+        );
+        let mut tar = tar::Builder::new(gzip);
+        for (name, data) in [
+            (
+                "flake.nix",
+                "# BEGIN BUILDER-KIT USER SETTINGS\n# END BUILDER-KIT USER SETTINGS\n# BEGIN BUILDER-KIT MANAGED IMPLEMENTATION",
+            ),
+            ("flake.lock", "{}"),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, data.as_bytes()).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        crate::windows_download::Downloads { image, bundle }
+    }
+
+    fn windows_manifest() -> Installation {
+        Installation::new_windows(
+            "student".into(),
+            User {
+                full_name: "Student ${notNix}".into(),
+                email: "student@example.com".into(),
+                home_directory: "/home/student".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn registers_only_named_distribution_and_stages_preferences() {
+        let temp = tempfile::tempdir().unwrap();
+        let downloads = registration_fixture(temp.path());
+        let mock = Mock::new(vec![
+            ok("WSL version: 2.5.0"),
+            ok("ready"),
+            ok("Ubuntu"),
+            ok("installed"),
+            ok("0\n"),
+        ]);
+        stage_and_register(
+            &mock,
+            temp.path(),
+            &downloads,
+            "2026.09.0",
+            windows_manifest(),
+        )
+        .unwrap();
+        let manifest = Installation::load(temp.path()).unwrap().unwrap();
+        assert!(!manifest.status.managed);
+        assert!(manifest.status.bundle_version.is_none());
+        assert_eq!(manifest.status.wsl.unwrap().stage, WslStage::Registered);
+        let flake = fs::read_to_string(temp.path().join("nix/flake.nix")).unwrap();
+        assert!(flake.contains("/home/student"));
+        assert!(flake.contains("\\${notNix}"));
+        let calls = mock.calls.borrow();
+        assert_eq!(calls[3].1[0..2], ["--install", "--from-file"]);
+        assert_eq!(calls[3].1[3..5], ["--name", DISTRO]);
+        assert_eq!(calls[3].1.last().unwrap(), "--no-launch");
+        assert_eq!(
+            calls[4].1,
+            [
+                "--distribution",
+                DISTRO,
+                "--user",
+                "root",
+                "--exec",
+                "/run/current-system/sw/bin/id",
+                "-u"
+            ]
+        );
+    }
+
+    #[test]
+    fn registration_failure_retains_pending_state_without_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let downloads = registration_fixture(temp.path());
+        let mock = Mock::new(vec![
+            ok("WSL version: 2.5.0"),
+            ok("ready"),
+            ok(""),
+            Ok(Output {
+                code: 1,
+                stdout: Vec::new(),
+                stderr: b"registration failed".to_vec(),
+            }),
+        ]);
+        assert!(
+            stage_and_register(
+                &mock,
+                temp.path(),
+                &downloads,
+                "2026.09.0",
+                windows_manifest()
+            )
+            .is_err()
+        );
+        let manifest = Installation::load(temp.path()).unwrap().unwrap();
+        assert_eq!(
+            manifest.status.wsl.unwrap().stage,
+            WslStage::RegistrationPending
+        );
+        assert!(!manifest.status.managed);
+        assert_eq!(mock.calls.borrow().len(), 4);
+    }
+
     #[test]
     fn native_arch_only() {
         assert!(ensure_architecture(Some(&OsString::from("AMD64")), "x86_64").is_ok());
@@ -396,7 +753,7 @@ mod tests {
     }
     #[test]
     fn refuses_existing_distro_and_leaves_other_distros_alone() {
-        for (names, allowed) in [("Ubuntu\r\n", true), ("Ubuntu\r\nbuilder-kit\r\n", false)] {
+        for (names, allowed) in [("Ubuntu\r\n", true), ("Ubuntu\r\nBUILDERKIT\r\n", false)] {
             let mock = Mock::new(vec![ok("WSL version: 2.5.0.0"), ok("ready"), ok(names)]);
             assert_eq!(ensure_available(&inspect(&mock).unwrap()).is_ok(), allowed);
             assert_eq!(mock.calls.borrow()[2].1, ["--list", "--quiet"]);
