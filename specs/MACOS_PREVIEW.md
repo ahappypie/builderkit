@@ -16,8 +16,12 @@ The CLI and configuration bundle have independent release lifecycles:
   publish only `kit-darwin-aarch64`. The SemVer suffix must match the version in
   `rust/kit/Cargo.toml`. Tags such as `kit/0.0.3-preview.1` create GitHub
   prereleases.
-- `.github/workflows/darwin-release.yml`: `bundle/YYYY.MM.PATCH` tags assemble, check,
-  and publish the Darwin flake bundle, independently of the CLI.
+- `.github/workflows/bundle-release.yml`: `bundle/YYYY.MM.PATCH` tags assemble,
+  check, and package Darwin and Windows (WSL) flake bundles in a platform matrix.
+  A single publication job creates one GitHub Release containing both bundles
+  and their SHA-256 checksum files, independently of the CLI. Darwin asset URLs
+  remain unchanged. Checks evaluate both target configurations without building
+  or activating them; runtime testing remains on isolated platform hosts.
 
 The configuration archive remains at:
 

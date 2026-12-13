@@ -17,7 +17,6 @@
           fullName = "Builder Kit Student";
           email = "student@example.com";
         };
-
       };
       # END BUILDER-KIT USER SETTINGS
 
@@ -34,9 +33,22 @@
     in
     {
       # BEGIN BUILDER-KIT MANAGED IMPLEMENTATION
-      nixosConfigurations = forEachSystem (system:
+      nixosConfigurations =
+        let
+          configurations = forEachSystem (system:
 {{ wsl_configuration }}
-      );
+          );
+        in
+        configurations // nixpkgs.lib.mapAttrs' (system: configuration:
+          nixpkgs.lib.nameValuePair "${system}-bootstrap" (configuration.extendModules {
+            modules = [
+              {
+                # Create the student environment before changing the launch user.
+                wsl.defaultUser = nixpkgs.lib.mkForce "nixos";
+              }
+            ];
+          })
+        ) configurations;
       # END BUILDER-KIT MANAGED IMPLEMENTATION
     };
 }
