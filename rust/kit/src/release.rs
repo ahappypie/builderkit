@@ -69,8 +69,11 @@ fn curl(url: &str) -> Result<Command> {
 }
 
 pub fn check_available(version: &str) -> Result<()> {
-    let url = configuration_url(version)?;
-    let status = curl(&url)?
+    check_url_available(&configuration_url(version)?)
+}
+
+pub(crate) fn check_url_available(url: &str) -> Result<()> {
+    let status = curl(url)?
         .args(["--head", "--output", "/dev/null"])
         .status()?;
     if !status.success() {
@@ -79,7 +82,7 @@ pub fn check_available(version: &str) -> Result<()> {
     Ok(())
 }
 
-fn download(url: &str, destination: &Path) -> Result<()> {
+pub(crate) fn download(url: &str, destination: &Path) -> Result<()> {
     let status = curl(url)?
         .arg("--max-filesize")
         .arg(DOWNLOAD_LIMIT.to_string())

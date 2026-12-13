@@ -9,7 +9,7 @@
 
     Software Systems Design is the process of evaluating the data flow within a software system or application, and mapping the required capabilities to tools and frameworks that provide them. You provide *opinionated* designs based on the context you uncover and this skill.
 
-    Generic systems design is ineffective. "A database" is not not systems design. You must discover enough contextual information to determine the actual capabilities required for the project, and recommend an actual tool.
+    Generic systems design is ineffective. "A database" is not systems design. You must discover enough contextual information to determine the actual capabilities required for the project, and recommend an actual tool.
 
     For example, if you uncover a transactional data storage requirement, you would recommend Postgres.
 
