@@ -1,4 +1,4 @@
-//! Windows setup artifacts. Downloading never registers a WSL distribution.
+//! Independent Windows bundle and base-image downloads. Neither changes installation state.
 use crate::release;
 use std::{
     error::Error,
@@ -30,23 +30,25 @@ pub fn bundle_url(version: &str) -> Result<String> {
     ))
 }
 
-pub fn prepare(root: &Path, version: &str) -> Result<Downloads> {
-    prepare_with(root, version, release::download_with_limit)
+pub fn download_bundle(root: &Path, version: &str) -> Result<PathBuf> {
+    download_bundle_with(root, version, release::download_with_limit)
 }
 
-fn prepare_with(
+pub fn download_image(root: &Path) -> Result<PathBuf> {
+    download_image_with(root, release::download_with_limit)
+}
+
+fn download_bundle_with(
     root: &Path,
     version: &str,
     mut fetch: impl FnMut(&str, &Path, u64) -> Result<()>,
-) -> Result<Downloads> {
+) -> Result<PathBuf> {
     let url = bundle_url(version)?;
-    // Validate the small bundle first, avoiding an unnecessary large image transfer
-    // if that release has no WSL artifact yet.
     println!(
         "Downloading Builder Kit WSL bundle {version} from {}",
         release::REPOSITORY_URL
     );
-    let bundle = retain_download(
+    retain_download(
         root,
         &root.join("releases").join(version).join("wsl.tar.gz"),
         &url,
@@ -56,9 +58,15 @@ fn prepare_with(
             release::read_payload(path)?;
             Ok(())
         },
-    )?;
+    )
+}
+
+fn download_image_with(
+    root: &Path,
+    mut fetch: impl FnMut(&str, &Path, u64) -> Result<()>,
+) -> Result<PathBuf> {
     println!("Downloading NixOS-WSL {IMAGE_VERSION} from {IMAGE_REPOSITORY}");
-    let image = retain_download(
+    retain_download(
         root,
         &root
             .join("installer")
@@ -67,8 +75,7 @@ fn prepare_with(
         IMAGE_LIMIT,
         &mut fetch,
         validate_image,
-    )?;
-    Ok(Downloads { image, bundle })
+    )
 }
 
 fn retain_download(
@@ -141,7 +148,7 @@ mod tests {
     #[test]
     fn retains_downloads_only_without_installation_state() {
         let root = tempfile::tempdir().unwrap();
-        let result = prepare_with(root.path(), "2026.09.0", |url, path, limit| {
+        let mut fetch = |url: &str, path: &Path, limit: u64| -> Result<()> {
             let bytes = if url == IMAGE_URL {
                 assert_eq!(limit, IMAGE_LIMIT);
                 archive(&[("etc/os-release", b"ID=nixos")])
@@ -150,10 +157,11 @@ mod tests {
             };
             fs::write(path, bytes)?;
             Ok(())
-        })
-        .unwrap();
-        assert!(result.image.is_file());
-        assert!(result.bundle.is_file());
+        };
+        let bundle = download_bundle_with(root.path(), "2026.09.0", &mut fetch).unwrap();
+        let image = download_image_with(root.path(), &mut fetch).unwrap();
+        assert!(image.is_file());
+        assert!(bundle.is_file());
         assert!(!root.path().join("installation.yaml").exists());
         assert!(!root.path().join("wsl").exists());
         assert!(!root.path().join("nix").exists());
@@ -161,13 +169,60 @@ mod tests {
     #[test]
     fn missing_bundle_stops_before_image_download() {
         let root = tempfile::tempdir().unwrap();
-        let result = prepare_with(root.path(), "2026.09.0", |url, _, _| {
+        let result = download_bundle_with(root.path(), "2026.09.0", |url, _, _| {
             assert_ne!(url, IMAGE_URL);
             Err("release not found".into())
         });
         assert!(result.is_err());
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
+    #[test]
+    fn bundle_and_base_image_downloads_are_independent() {
+        let bundle_root = tempfile::tempdir().unwrap();
+        let image_root = tempfile::tempdir().unwrap();
+        let mut bundle_calls = 0;
+        download_bundle_with(bundle_root.path(), "2026.09.0", |url, path, limit| {
+            bundle_calls += 1;
+            assert_eq!(url, bundle_url("2026.09.0").unwrap());
+            assert_eq!(limit, BUNDLE_LIMIT);
+            fs::write(path, bundle())?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(bundle_calls, 1);
+        assert!(!bundle_root.path().join("installer").exists());
+        let mut image_calls = 0;
+        download_image_with(image_root.path(), |url, path, limit| {
+            image_calls += 1;
+            assert_eq!(url, IMAGE_URL);
+            assert_eq!(limit, IMAGE_LIMIT);
+            fs::write(path, archive(&[("etc/os-release", b"ID=nixos")]))?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(image_calls, 1);
+        assert!(!image_root.path().join("releases").exists());
+    }
+
+    #[test]
+    fn invalid_bundle_does_not_replace_retained_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("releases/2026.09.0");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("wsl.tar.gz"), b"retained archive").unwrap();
+        assert!(
+            download_bundle_with(root.path(), "2026.09.0", |_, path, _| {
+                fs::write(path, b"invalid gzip/tar")?;
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(directory.join("wsl.tar.gz")).unwrap(),
+            b"retained archive"
+        );
+    }
+
     #[test]
     fn failed_image_does_not_replace_retained_image() {
         let root = tempfile::tempdir().unwrap();
@@ -176,15 +231,9 @@ mod tests {
         let old_image = image_dir.join(format!("nixos-wsl-{IMAGE_VERSION}-x86_64.wsl"));
         fs::write(&old_image, b"old image").unwrap();
         assert!(
-            prepare_with(root.path(), "2026.09.0", |url, path, _| {
-                fs::write(
-                    path,
-                    if url == IMAGE_URL {
-                        b"not an image".to_vec()
-                    } else {
-                        bundle()
-                    },
-                )?;
+            download_image_with(root.path(), |url, path, _| {
+                assert_eq!(url, IMAGE_URL);
+                fs::write(path, b"not an image")?;
                 Ok(())
             })
             .is_err()

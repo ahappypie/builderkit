@@ -197,6 +197,31 @@ No arbitrary three-way merge is attempted.
 
 It does not run a Nix uninstaller and does not remove nix-darwin.
 
+### Explicit uninstall
+
+`kit uninstall [--dry-run] [--yes]` removes nix-darwin before removing Nix.
+Require a Darwin manifest and preflight the cached Nix installer whose version
+matches `/nix/receipt.json`. When `/run/current-system` is present, also preflight
+its local `sw/bin/darwin-uninstaller`, resolving the executable path before the
+uninstaller removes the active system symlink. Run that uninstaller via sudo,
+following <https://github.com/nix-darwin/nix-darwin#uninstalling>'s supported local
+method. Verify the current-system path is gone before invoking the cached Nix
+installer via sudo with its receipt. Do not use the floating latest uninstaller
+or download replacements automatically.
+
+Missing tools stop before cleanup. Failed/cancelled/incomplete nix-darwin cleanup
+never proceeds to Nix removal. A previous attempt may already have removed
+nix-darwin; if the current-system path is absent, continue with Nix removal.
+Builder Kit requires literal `UNINSTALL` unless `--yes` is supplied; upstream
+confirmations remain enabled. Warn that cleanup affects nix-darwin-managed system
+files and services outside the store and removes the entire Nix installation,
+not just Builder Kit packages. Personal accounts and project files are retained.
+
+After a successful exit, verify the receipt is gone before clearing managed and
+installed-bundle status. Retain host-side `.kit` files and the executable. Print
+a shell-quoted removal command for the actual kit binary path so the user can
+remove it afterward. Dry-run only reads local state and prints the plan.
+
 ## 9. Failure behavior and recovery posture
 
 - Builder Kit does not automatically repair Nix, remove Nix, or migrate an unrelated installation.

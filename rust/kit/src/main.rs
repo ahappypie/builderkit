@@ -17,10 +17,12 @@ mod installation;
 
 mod release;
 mod self_update;
+mod uninstall;
 mod windows;
 mod windows_download;
 mod windows_finish;
 mod windows_provision;
+mod windows_update;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Builder Kit host setup and update tool")]
@@ -42,6 +44,9 @@ enum Command {
 
     /// Stop Builder Kit from managing this environment.
     Eject(EjectArgs),
+
+    /// Remove the development environment, retaining kit and host-side files.
+    Uninstall(uninstall::Args),
 }
 
 #[derive(clap::Args, Debug)]
@@ -93,7 +98,7 @@ struct UpdateArgs {
     #[arg(long, conflicts_with = "check")]
     dry_run: bool,
 
-    /// Write and validate configuration but do not run nix-darwin switch.
+    /// Write and validate candidate configuration without activation.
     #[arg(long)]
     no_activate: bool,
 
@@ -150,6 +155,7 @@ struct Plan {
 enum Confirmation {
     Standard,
     Eject,
+    Uninstall,
     NotRequired,
 }
 
@@ -169,6 +175,7 @@ impl Plan {
         match self.confirmation {
             Confirmation::Standard => output.push_str("\nProceed? [y/N]\n"),
             Confirmation::Eject => output.push_str("\nType EJECT to continue.\n"),
+            Confirmation::Uninstall => output.push_str("\nType UNINSTALL to continue.\n"),
             Confirmation::NotRequired => {}
         }
 
@@ -197,6 +204,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Command::Update(args) => update(platform, &args),
         Command::SelfUpdate(args) => self_update::run(platform, &args),
         Command::Eject(args) => eject(platform, &args),
+        Command::Uninstall(args) => uninstall::run(platform, &args),
     }
 }
 
@@ -238,20 +246,7 @@ fn setup_macos(args: &SetupArgs) -> Result<(), Box<dyn Error>> {
 fn update(platform: HostPlatform, args: &UpdateArgs) -> Result<(), Box<dyn Error>> {
     match platform {
         HostPlatform::Macos => update_macos(args),
-        HostPlatform::Windows => {
-            let plan = update_plan(
-                platform,
-                &args.version,
-                args.check,
-                args.yes || args.check || args.dry_run,
-            );
-            print!("{}", plan.render());
-            if args.dry_run {
-                Ok(())
-            } else {
-                Err("Windows update execution is not implemented yet".into())
-            }
-        }
+        HostPlatform::Windows => windows_update::run(args),
         HostPlatform::Unsupported => {
             let plan = update_plan(
                 platform,

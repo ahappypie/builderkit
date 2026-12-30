@@ -26,7 +26,7 @@
         })
         (final: prev: {
           nodejs = prev.nodejs_26;
-          pnpm = prev.pnpm_11;
+          pnpm = prev.pnpm_12;
         })
       ];
 

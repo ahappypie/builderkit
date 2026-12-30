@@ -74,7 +74,11 @@ pub fn check_available(version: &str) -> Result<()> {
 
 pub(crate) fn check_url_available(url: &str) -> Result<()> {
     let status = curl(url)?
-        .args(["--head", "--output", "/dev/null"])
+        .args([
+            "--head",
+            "--output",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        ])
         .status()?;
     if !status.success() {
         return Err(format!("requested release is unavailable: {url} ({status})").into());

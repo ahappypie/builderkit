@@ -101,6 +101,27 @@ kit update --version 2026.10.0
 If `kit` is not on your command path, use the executable directly: `./kit` from the folder where you downloaded it.
 :::
 
+## Uninstall
+
+:::danger[This removes the entire Nix installation]
+Uninstall first removes nix-darwin's managed system files and services, then removes Nix and its store—including Nix packages or environments you use outside <Kit />. Back up anything you need first. Your macOS account and personal project files outside the Nix installation are not removed.
+:::
+
+Review the removal plan, then uninstall:
+
+```sh
+kit uninstall --dry-run
+kit uninstall
+```
+
+Type `UNINSTALL` when prompted. <Kit /> follows the [upstream nix-darwin uninstall flow](https://github.com/nix-darwin/nix-darwin#uninstalling) using the locally installed `darwin-uninstaller` first. Only after nix-darwin cleanup succeeds does it run the cached Nix installer that matches your installation receipt. Administrator authentication and upstream confirmations may be required.
+
+Both tools are checked before cleanup begins. If nix-darwin is present but its local uninstaller is unavailable, or the Nix receipt or matching cached installer is missing, <Kit /> stops rather than downloading replacements. A failed or cancelled nix-darwin cleanup does not proceed to Nix removal. If nix-darwin was already removed by a previous attempt, uninstall can continue with Nix removal.
+
+After successful removal, <Kit /> prints a shell-quoted `rm` command for the actual executable path. Run that command if you also want to remove `kit`; it does not delete itself automatically. If you are still running from Downloads, use `./kit uninstall` instead.
+
+Your host-side `~/.kit` configuration, manifest, and cached downloads are retained for reference. They do not automatically authorize a fresh installation: ask for help before removing old state to retry setup.
+
 ## Need help?
 
 If setup stops, read the reported reason before retrying. <Kit /> will not overwrite an unrelated configuration or automatically repair an unhealthy Nix installation.

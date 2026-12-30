@@ -8,6 +8,8 @@ use std::{fs, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(crate) const DISTRO: &str = "builderkit";
+// Read only; fixed script, with no paths/identities interpolated into PowerShell.
+const DISTRIBUTION_LOCATION: &str = r"$ErrorActionPreference = 'Stop'; $entries = @(Get-ChildItem -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } | Where-Object { $_.DistributionName -ieq 'builderkit' }); if ($entries.Count -ne 1) { throw 'Cannot identify builderkit registration' }; ConvertTo-Json -InputObject ([string]$entries[0].BasePath) -Compress";
 // Fixed script: no identity, path, or user-controlled strings interpolated.
 const ENABLE_WSL: &str = r#"$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath "$env:WINDIR\System32\wsl.exe" -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"#;
 
@@ -39,7 +41,7 @@ pub(crate) trait Runner {
         self.output(program, args)
     }
 }
-struct HostRunner;
+pub(crate) struct HostRunner;
 impl Runner for HostRunner {
     fn input(&self, program: &str, args: &[&str], contents: &[u8]) -> io::Result<Output> {
         use std::io::{Seek, Write};
@@ -91,10 +93,7 @@ struct Inspection {
 }
 
 pub fn setup(args: &SetupArgs) -> Result<()> {
-    // PROCESSOR_ARCHITEW6432 identifies the native host for an emulated process.
-    let native = std::env::var_os("PROCESSOR_ARCHITEW6432")
-        .or_else(|| std::env::var_os("PROCESSOR_ARCHITECTURE"));
-    ensure_architecture(native.as_deref(), std::env::consts::ARCH)?;
+    qualify_host()?;
     let runner = HostRunner;
     let inspection = inspect(&runner)?;
     if !args.download_only
@@ -117,14 +116,12 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
     if inspection.state == WslState::NeedsPrerequisites && !args.download_only {
         return enable_prerequisites(&runner);
     }
-    let home = std::env::var_os("USERPROFILE")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .ok_or("USERPROFILE is not set")?;
-    if !home.is_absolute() {
-        return Err("USERPROFILE must be an absolute Windows path".into());
-    }
-    let downloads = crate::windows_download::prepare(&home.join(".kit"), &args.version)?;
+    let root = kit_root()?;
+    // Validate the small bundle before downloading the large bootstrap image.
+    let downloads = crate::windows_download::Downloads {
+        bundle: crate::windows_download::download_bundle(&root, &args.version)?,
+        image: crate::windows_download::download_image(&root)?,
+    };
     println!("Retained upstream image: {}", downloads.image.display());
     println!("Retained flake bundle: {}", downloads.bundle.display());
     if args.download_only {
@@ -133,7 +130,6 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
         );
         return Ok(());
     }
-    let root = home.join(".kit");
     if Installation::path(&root).try_exists()? {
         return Err("an installation manifest already exists; refusing to overwrite installation preferences or resume an unverified distribution".into());
     }
@@ -154,14 +150,7 @@ fn resume_final_setup(
     if inspection.state != WslState::Ready {
         return Err("WSL must be ready before continuing setup".into());
     }
-    let home = std::env::var_os("USERPROFILE")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .ok_or("USERPROFILE is not set")?;
-    if !home.is_absolute() {
-        return Err("USERPROFILE must be absolute".into());
-    }
-    let root = home.join(".kit");
+    let root = kit_root()?;
     let manifest = Installation::load(&root)?.ok_or(
         "builderkit already exists but no installation manifest proves ownership; refusing setup",
     )?;
@@ -317,7 +306,79 @@ fn stage_and_register(
 
 pub(crate) fn ensure_command_success(operation: &str, output: &Output) -> Result<()> {
     if output.code != 0 {
-        return Err(format!("could not {operation} (exit {}): {} {}. Setup remains incomplete; retained distribution/files were not deleted. Recovery entry: wsl.exe --distribution {DISTRO} --user root", output.code, decode_output(&output.stdout)?, decode_output(&output.stderr)?).into());
+        return Err(format!("could not {operation} (exit {}): {} {}. Operation did not complete; retained distribution/files were not deleted. Recovery entry: wsl.exe --distribution {DISTRO} --user root", output.code, decode_output(&output.stdout)?, decode_output(&output.stderr)?).into());
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_owned_distribution(runner: &impl Runner, root: &Path) -> Result<()> {
+    let list = runner.output("wsl.exe", &["--list", "--quiet"])?;
+    ensure_command_success("enumerate WSL distributions", &list)?;
+    let names = decode_output(&list.stdout)?;
+    if !names
+        .lines()
+        .any(|name| name.trim().eq_ignore_ascii_case(DISTRO))
+    {
+        return Err("builderkit is not registered; no changes were made".into());
+    }
+    // Do not delete a foreign distro that reused the name. This works even when
+    // Linux cannot boot: match the WSL registry storage directory to our layout.
+    let location = runner.output(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            DISTRIBUTION_LOCATION,
+        ],
+    )?;
+    ensure_command_success("identify WSL storage location", &location)?;
+    let base: String = serde_json::from_str(&decode_output(&location.stdout)?)?;
+    let actual = fs::canonicalize(&base)
+        .map_err(|error| format!("cannot resolve registered WSL storage location: {error}"))?;
+    let expected = fs::canonicalize(root.join("wsl"))?;
+    if normalized_path(&actual)? != normalized_path(&expected)? {
+        return Err(
+            "builderkit storage does not match this installation; refusing to manage it".into(),
+        );
+    }
+    Ok(())
+}
+
+fn normalized_path(path: &Path) -> Result<String> {
+    let value = path
+        .to_str()
+        .ok_or("WSL storage path must be Unicode")?
+        .to_owned()
+        .replace('/', "\\");
+    Ok(value
+        .strip_prefix("\\\\?\\")
+        .unwrap_or(&value)
+        .trim_end_matches('\\')
+        .to_lowercase())
+}
+
+pub(crate) fn qualify_host() -> Result<()> {
+    // PROCESSOR_ARCHITEW6432 identifies the native host for an emulated process.
+    let native = std::env::var_os("PROCESSOR_ARCHITEW6432")
+        .or_else(|| std::env::var_os("PROCESSOR_ARCHITECTURE"));
+    ensure_architecture(native.as_deref(), std::env::consts::ARCH)
+}
+
+pub(crate) fn kit_root() -> Result<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or("USERPROFILE is not set")?;
+    if !home.is_absolute() {
+        return Err("USERPROFILE must be absolute".into());
+    }
+    Ok(home.join(".kit"))
+}
+
+pub(crate) fn ensure_ready(runner: &impl Runner) -> Result<()> {
+    if inspect(runner)?.state != WslState::Ready {
+        return Err("WSL is not ready; no installation changes were made".into());
     }
     Ok(())
 }

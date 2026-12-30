@@ -34,7 +34,7 @@ pub(crate) fn command(runner: &impl Runner, program: &str, args: &[&str]) -> Res
     ensure_command_success(program, &output)?;
     Ok(output)
 }
-fn transfer(runner: &impl Runner, path: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn transfer(runner: &impl Runner, path: &str, bytes: &[u8]) -> Result<()> {
     let args = arguments("/run/current-system/sw/bin/tee", &[path]);
     let borrowed = args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = runner.input("wsl.exe", &borrowed, bytes)?;
@@ -85,34 +85,8 @@ pub fn bootstrap(runner: &impl Runner, root: &Path, no_activate: bool) -> Result
     transfer(runner, "/etc/nixos/.builderkit-staging/flake.nix", &flake)?;
     transfer(runner, "/etc/nixos/.builderkit-staging/flake.lock", &lock)?;
 
-    // Older bundles without the bootstrap target fail here, before replacement.
-    let default_user = command(
-        runner,
-        "/run/current-system/sw/bin/nix",
-        &[
-            "--extra-experimental-features",
-            FEATURES,
-            "eval",
-            "--no-update-lock-file",
-            "--raw",
-            &format!("{BOOTSTRAP}.config.wsl.defaultUser"),
-        ],
-    )?;
-    if decode_output(&default_user.stdout)?.trim() != "nixos" {
-        return Err("bootstrap bundle must retain nixos as the launch user; active configuration was not replaced".into());
-    }
-    command(
-        runner,
-        "/run/current-system/sw/bin/nix",
-        &[
-            "--extra-experimental-features",
-            FEATURES,
-            "eval",
-            "--no-update-lock-file",
-            "--raw",
-            &format!("{BOOTSTRAP}.config.system.build.toplevel.drvPath"),
-        ],
-    )?;
+    // Reject old bundles before replacing active configuration.
+    validate_target(runner, BOOTSTRAP, "nixos")?;
     if no_activate {
         println!(
             "Bootstrap configuration validated without activation. Active /etc/nixos files were not replaced."
@@ -122,7 +96,7 @@ pub fn bootstrap(runner: &impl Runner, root: &Path, no_activate: bool) -> Result
 
     let apply = apply_bootstrap(runner, username, expected_home);
     if let Err(error) = apply {
-        return match restore_files(runner) {
+        return match restore_files_from(runner, BACKUP) {
             Ok(()) => Err(format!("bootstrap failed: {error}; previous flake files restored from {BACKUP}. Activation may have partially changed the system; use the root recovery entry for inspection").into()),
             Err(restore_error) => Err(format!("bootstrap failed: {error}; file restoration also failed: {restore_error}. Backup retained at {BACKUP}").into()),
         };
@@ -141,17 +115,7 @@ pub fn bootstrap(runner: &impl Runner, root: &Path, no_activate: bool) -> Result
 }
 
 fn apply_bootstrap(runner: &impl Runner, username: &str, expected_home: &str) -> Result<()> {
-    for name in ["flake.nix", "flake.lock"] {
-        command(
-            runner,
-            "/run/current-system/sw/bin/mv",
-            &[
-                "--force",
-                &format!("{STAGING}/{name}"),
-                &format!("/etc/nixos/{name}"),
-            ],
-        )?;
-    }
+    install_files(runner, STAGING)?;
     rebuild(runner, "switch", ACTIVE)?;
     let uid = command(runner, "/run/current-system/sw/bin/id", &["-u", username])?;
     if decode_output(&uid.stdout)?.trim() != "1001" {
@@ -169,61 +133,151 @@ fn apply_bootstrap(runner: &impl Runner, username: &str, expected_home: &str) ->
     Ok(())
 }
 
-pub(crate) fn rebuild(runner: &impl Runner, action: &str, target: &str) -> Result<()> {
-    // nixos-rebuild does not accept nix's feature flags. Set them for the
-    // rebuild and its child nix processes without modifying the base image.
-    // --exec bypasses login-shell initialization: child tools such as `test`
-    // must be discoverable without depending on the inherited Windows PATH.
-    let args = arguments(
-        "/run/current-system/sw/bin/env",
+pub(crate) fn eval_raw(runner: &impl Runner, attribute: &str) -> Result<String> {
+    let output = command(
+        runner,
+        "/run/current-system/sw/bin/nix",
         &[
-            "NIX_CONFIG=experimental-features = nix-command flakes",
-            "PATH=/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "/run/current-system/sw/bin/nixos-rebuild",
-            action,
-            "--flake",
-            target,
+            "--extra-experimental-features",
+            FEATURES,
+            "eval",
             "--no-update-lock-file",
+            "--raw",
+            attribute,
         ],
-    );
-    let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let result = runner.live("wsl.exe", &refs)?;
-    ensure_command_success("apply NixOS generation", &result)
+    )?;
+    Ok(decode_output(&output.stdout)?.trim().to_owned())
 }
 
-fn restore_files(runner: &impl Runner) -> Result<()> {
+pub(crate) fn validate_target(
+    runner: &impl Runner,
+    target: &str,
+    default_user: &str,
+) -> Result<()> {
+    if eval_raw(runner, &format!("{target}.config.wsl.defaultUser"))? != default_user {
+        return Err("bundle default user does not match the expected account; active configuration was not replaced".into());
+    }
+    eval_raw(
+        runner,
+        &format!("{target}.config.system.build.toplevel.drvPath"),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn install_files(runner: &impl Runner, staging: &str) -> Result<()> {
     for name in ["flake.nix", "flake.lock"] {
-        let source = format!("{BACKUP}/{name}");
-        let args = arguments("/run/current-system/sw/bin/test", &["-e", &source]);
-        let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let exists = runner.output("wsl.exe", &refs)?;
-        match exists.code {
-            0 => {
-                let temporary = format!("/etc/nixos/.builderkit-restore-{name}");
-                command(
-                    runner,
-                    "/run/current-system/sw/bin/cp",
-                    &["-a", &source, &temporary],
-                )?;
-                command(
-                    runner,
-                    "/run/current-system/sw/bin/mv",
-                    &["--force", &temporary, &format!("/etc/nixos/{name}")],
-                )?;
-            }
-            1 => {
-                command(
-                    runner,
-                    "/run/current-system/sw/bin/rm",
-                    &["--force", &format!("/etc/nixos/{name}")],
-                )?;
-            }
-            _ => {
-                ensure_command_success("inspect backup files", &exists)?;
-            }
-        }
+        command(
+            runner,
+            "/run/current-system/sw/bin/mv",
+            &[
+                "--force",
+                &format!("{staging}/{name}"),
+                &format!("/etc/nixos/{name}"),
+            ],
+        )?;
     }
     Ok(())
+}
+
+pub(crate) fn rebuild(runner: &impl Runner, action: &str, target: &str) -> Result<()> {
+    live_command(
+        runner,
+        "/run/current-system/sw/bin/nixos-rebuild",
+        &[action, "--flake", target, "--no-update-lock-file"],
+    )
+}
+
+pub(crate) fn live_command(runner: &impl Runner, program: &str, args: &[&str]) -> Result<()> {
+    // --exec bypasses login initialization; supply the environment for child tools.
+    // Feature flags belong to nix, not nixos-rebuild's argument parser.
+    let mut environment = vec![
+        "NIX_CONFIG=experimental-features = nix-command flakes",
+        "PATH=/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        program,
+    ];
+    environment.extend_from_slice(args);
+    let args = arguments("/run/current-system/sw/bin/env", &environment);
+    let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let output = runner.live("wsl.exe", &refs)?;
+    ensure_command_success(program, &output)
+}
+
+pub(crate) fn restore_files_from(runner: &impl Runner, backup: &str) -> Result<()> {
+    let mut errors = Vec::new();
+    for name in ["flake.nix", "flake.lock"] {
+        if let Err(error) = restore_file(runner, backup, name) {
+            errors.push(format!("{name}: {error}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; ").into())
+    }
+}
+
+fn restore_file(runner: &impl Runner, backup: &str, name: &str) -> Result<()> {
+    let source = format!("{backup}/{name}");
+    let args = arguments("/run/current-system/sw/bin/test", &["-e", &source]);
+    let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let exists = runner.output("wsl.exe", &refs)?;
+    match exists.code {
+        0 => {
+            let temporary = format!("/etc/nixos/.builderkit-restore-{name}");
+            command(
+                runner,
+                "/run/current-system/sw/bin/cp",
+                &["-a", &source, &temporary],
+            )?;
+            command(
+                runner,
+                "/run/current-system/sw/bin/mv",
+                &["--force", &temporary, &format!("/etc/nixos/{name}")],
+            )?;
+        }
+        1 => {
+            command(
+                runner,
+                "/run/current-system/sw/bin/rm",
+                &["--force", &format!("/etc/nixos/{name}")],
+            )?;
+        }
+        _ => {
+            ensure_command_success("inspect backup files", &exists)?;
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn verify_student(runner: &impl Runner, username: &str, home: &str) -> Result<()> {
+    let name = normal_command(runner, "/run/current-system/sw/bin/id", &["-un"])?;
+    if decode_output(&name.stdout)?.trim() != username {
+        return Err("normal WSL launch did not enter the intended student account; student verification failed. Use wsl.exe --distribution builderkit --user root for recovery".into());
+    }
+    let uid = normal_command(runner, "/run/current-system/sw/bin/id", &["-u"])?;
+    let environment_home =
+        normal_command(runner, "/run/current-system/sw/bin/printenv", &["HOME"])?;
+    if decode_output(&uid.stdout)?.trim() != "1001"
+        || decode_output(&environment_home.stdout)?.trim() != home
+    {
+        return Err(
+            "normal WSL launch has an unexpected UID or HOME; student verification failed".into(),
+        );
+    }
+    Ok(())
+}
+
+fn normal_command(
+    runner: &impl Runner,
+    program: &str,
+    args: &[&str],
+) -> Result<crate::windows::Output> {
+    let mut arguments = vec!["--distribution", DISTRO, "--exec", program];
+    arguments.extend_from_slice(args);
+    let output = runner.output("wsl.exe", &arguments)?;
+    ensure_command_success("verify normal student launch", &output)?;
+    Ok(output)
 }
 
 #[cfg(test)]
