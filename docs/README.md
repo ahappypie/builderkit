@@ -10,12 +10,14 @@ pnpm create astro@latest -- --template starlight
 
 ## Refresh the installed-tools reference
 
-From the repository root, run `nix develop -c just docs-tools`. This assembles
-and evaluates the macOS bundle, then regenerates
+From the repository root, run `nix develop --no-update-lock-file -c just docs-tools`.
+This assembles and evaluates both Darwin and WSL bundles, then regenerates
 `docs/src/content/docs/reference/installed_tools.md` without building the tools.
 
-The generator reuses `scripts/darwin-package-snapshot.sh`, which exports
-`package-metadata.json` alongside the existing update-report snapshots. Names,
+The generator reuses `scripts/flake-package-snapshot.sh <darwin|wsl> <flake-dir>
+<output-dir>`, which exports `package-metadata.json` alongside the versioned
+update-report snapshots. WSL metadata comes from the final `x86_64-linux` target,
+not its bootstrap variant. `scripts/tools-reference.sh` consumes both snapshots. Names,
 primary commands, descriptions, and links come from the evaluated packages, not
 a separate hand-maintained list. Tool names link to `meta.homepage` when available,
 retaining their inline-code formatting. String and list values are supported;
@@ -24,10 +26,16 @@ description (such as documentation and generated configuration artifacts) are
 excluded. Home Manager tools are listed first; remaining system tools are listed
 separately, with duplicates removed.
 
-The Darwin dependency-update workflow regenerates the same page from its updated
-snapshot and includes it in the lock-update PR. Run the recipe locally when
-changing tool selections or Home Manager modules too. The page describes the
-checked-in bundle configuration, not an automatically selected GitHub release.
+The shared `.github/workflows/flake-update.yml` dependency-update workflow
+refreshes both platform locks in a matrix, then regenerates this page from both
+updated snapshots in one PR. Each platform gets its own package/input change
+report in that PR. Run the recipe locally when changing tool selections or Home
+Manager modules too. The page describes the checked-in bundle configurations,
+not an automatically selected GitHub release.
+
+Run `bash tests/flake-update-scripts.sh` for offline snapshot/report/docs fixtures.
+The fixtures use a fake Nix executable: they do not update dependencies, build
+packages, or activate a configuration.
 
 ## 🚀 Project Structure
 

@@ -20,10 +20,11 @@ build:
 assemble platform="darwin":
     cargo run -p kit-assembler -- {{ platform }} --out dist/{{ platform }}
 
-# Refresh the installed-tools reference from the evaluated macOS bundle.
-docs-tools: (assemble "darwin")
-    scripts/darwin-package-snapshot.sh dist/darwin dist/docs-tools
-    scripts/darwin-tools-reference.sh dist/docs-tools docs/src/content/docs/reference/installed_tools.md
+# Refresh the installed-tools reference from both evaluated platform bundles.
+docs-tools: (assemble "darwin") (assemble "wsl")
+    scripts/flake-package-snapshot.sh darwin dist/darwin dist/docs-tools/darwin
+    scripts/flake-package-snapshot.sh wsl dist/wsl dist/docs-tools/wsl
+    scripts/tools-reference.sh dist/docs-tools/darwin dist/docs-tools/wsl docs/src/content/docs/reference/installed_tools.md
 
 # Build the Windows host CLI for an MSVC target using cargo-xwin.
 xwin-kit target:

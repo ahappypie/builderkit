@@ -219,6 +219,29 @@ Dependency release requirements:
 - WSL configuration is evaluated and qualified against the pinned upstream image;
 - release metadata declares the update class as `dependency`.
 
+### Automated dependency refresh
+
+`.github/workflows/flake-update.yml` manually refreshes both platform locks in a
+`darwin`/`wsl` matrix. Each job assembles from the checked-in lock, snapshots
+packages/inputs, explicitly runs `nix flake update` against only that generated
+flake, checks with `--no-update-lock-file --all-systems --no-build`, and captures
+the updated package snapshot and change report. All other evaluation/assembly
+steps disallow implicit lock updates.
+
+After both jobs succeed, one PR job copies the resulting locks into
+`nix/platforms/{darwin,wsl}/flake.lock`, combines the two reports, and regenerates
+the installed-tools reference from both snapshots. Only those two source locks
+and the generated documentation are staged for `chore/flake-update`; generated
+`dist/` bundles are not committed. `scripts/flake-package-snapshot.sh` explicitly
+selects the final WSL `nixosConfigurations.x86_64-linux` target. Reports retain
+Previous/Updated version tables plus full raw diffs, including unversioned
+artifacts. `bash tests/flake-update-scripts.sh` checks the scripts with offline
+fixtures. Refresh jobs do not build or activate either system.
+
+Review/merge and CalVer tag creation remain separate maintainer actions.
+`.github/workflows/bundle-release.yml` continues to publish both bundles from the
+same tag; dependency refresh does not create releases or change that workflow.
+
 ### 8.2 Feature releases
 
 A feature release changes generated `flake.nix` implementation and may also change the lock graph.

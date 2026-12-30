@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C
 
 if [[ $# -ne 3 ]]; then
-  echo "usage: darwin-package-report.sh <old-snapshot-dir> <new-snapshot-dir> <output-md>" >&2
+  echo "usage: flake-package-report.sh <old-snapshot-dir> <new-snapshot-dir> <output-md>" >&2
   exit 2
 fi
 
 OLD_DIR=$1
 NEW_DIR=$2
 OUTPUT=$3
+
+IFS= read -r PLATFORM < "$NEW_DIR/platform.txt"
+case "$PLATFORM" in
+  darwin) LABEL=Darwin ;;
+  wsl) LABEL=WSL ;;
+  *) echo "unsupported snapshot platform: $PLATFORM" >&2; exit 2 ;;
+esac
+cmp -s "$OLD_DIR/platform.txt" "$NEW_DIR/platform.txt" || { echo "snapshot platforms differ" >&2; exit 2; }
+cmp -s "$OLD_DIR/system.txt" "$NEW_DIR/system.txt" || { echo "snapshot systems differ" >&2; exit 2; }
 
 normalize_inputs() {
   local input=$1
@@ -53,7 +63,7 @@ write_comparison_table() {
   echo
 
   awk -F '\t' '
-    FNR == NR {
+    FILENAME == ARGV[1] {
       old[$1] = $2
       names[$1] = 1
       next
@@ -103,7 +113,7 @@ write_full_diff() {
   echo "### $title"
   echo
   echo '```diff'
-  diff -u "$old_file" "$new_file" || true
+  diff -u "$old_file" "$new_file" || test "$?" -eq 1
   echo '```'
   echo
 }
@@ -112,17 +122,17 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 {
-  echo "# Darwin flake update summary"
+  echo "# $LABEL flake update summary"
   echo
   write_comparison_table "Flake input changes" "$OLD_DIR/flake-inputs.txt" "$NEW_DIR/flake-inputs.txt" "$TMP/old-inputs.tsv" "$TMP/new-inputs.tsv" normalize_inputs
-  write_comparison_table "Darwin system package changes" "$OLD_DIR/darwin-system-packages.txt" "$NEW_DIR/darwin-system-packages.txt" "$TMP/old-system.tsv" "$TMP/new-system.tsv" normalize_packages
+  write_comparison_table "$LABEL system package changes" "$OLD_DIR/system-packages.txt" "$NEW_DIR/system-packages.txt" "$TMP/old-system.tsv" "$TMP/new-system.tsv" normalize_packages
   write_comparison_table "Home Manager package changes" "$OLD_DIR/home-manager-packages.txt" "$NEW_DIR/home-manager-packages.txt" "$TMP/old-home.tsv" "$TMP/new-home.tsv" normalize_packages
   write_comparison_table "Flake-defined package changes" "$OLD_DIR/flake-defined-packages.txt" "$NEW_DIR/flake-defined-packages.txt" "$TMP/old-flake.tsv" "$TMP/new-flake.tsv" normalize_packages
 
   echo "## Full diffs"
   echo
   write_full_diff "Flake inputs" "$OLD_DIR/flake-inputs.txt" "$NEW_DIR/flake-inputs.txt"
-  write_full_diff "Darwin system packages" "$OLD_DIR/darwin-system-packages.txt" "$NEW_DIR/darwin-system-packages.txt"
+  write_full_diff "$LABEL system packages" "$OLD_DIR/system-packages.txt" "$NEW_DIR/system-packages.txt"
   write_full_diff "Home Manager packages" "$OLD_DIR/home-manager-packages.txt" "$NEW_DIR/home-manager-packages.txt"
   write_full_diff "Flake-defined packages" "$OLD_DIR/flake-defined-packages.txt" "$NEW_DIR/flake-defined-packages.txt"
 } > "$OUTPUT"
