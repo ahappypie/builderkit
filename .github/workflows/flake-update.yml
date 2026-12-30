@@ -1,0 +1,122 @@
+name: flake update
+
+on:
+  workflow_dispatch:
+  # Monthly dependency refresh PR. Release tags are cut separately from main.
+  # schedule:
+  #   - cron: "0 10 1 * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flake-update
+  cancel-in-progress: false
+
+jobs:
+  update-flake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [darwin, wsl]
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test update helpers with offline fixtures
+        run: bash tests/flake-update-scripts.sh
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Assemble current artifact
+        run: nix develop --no-update-lock-file -c just assemble "$PLATFORM"
+
+      - name: Snapshot current packages
+        run: scripts/flake-package-snapshot.sh "$PLATFORM" "dist/$PLATFORM" "dist/update/$PLATFORM/old"
+
+      - name: Update platform lock
+        run: nix flake update --flake "path:$PWD/dist/$PLATFORM"
+
+      - name: Check updated flake without building target systems or changing locks
+        run: nix flake check --no-update-lock-file --all-systems --no-build "path:$PWD/dist/$PLATFORM"
+
+      - name: Snapshot updated packages
+        run: scripts/flake-package-snapshot.sh "$PLATFORM" "dist/$PLATFORM" "dist/update/$PLATFORM/new"
+
+      - name: Summarize package and input changes
+        run: scripts/flake-package-report.sh "dist/update/$PLATFORM/old" "dist/update/$PLATFORM/new" "dist/update/$PLATFORM/summary.md"
+
+      - name: Preserve updated lock
+        run: cp "dist/$PLATFORM/flake.lock" "dist/update/$PLATFORM/flake.lock"
+
+      - name: Upload update for the shared pull request
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-update-${{ matrix.platform }}
+          path: |
+            dist/update/${{ matrix.platform }}/flake.lock
+            dist/update/${{ matrix.platform }}/summary.md
+            dist/update/${{ matrix.platform }}/new/package-metadata.json
+          if-no-files-found: error
+          retention-days: 7
+
+  pull-request:
+    needs: update-flake
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download both platform updates
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: flake-update-*
+          path: flake-updates
+
+      - name: Copy updated source locks
+        run: |
+          cp flake-updates/flake-update-darwin/flake.lock nix/platforms/darwin/flake.lock
+          cp flake-updates/flake-update-wsl/flake.lock nix/platforms/wsl/flake.lock
+
+      - name: Combine platform reports
+        run: |
+          {
+            printf 'Dependency refresh for Darwin and Windows (WSL). Bundle releases are published separately after review.\n\n'
+            cat flake-updates/flake-update-darwin/summary.md
+            printf '\n'
+            cat flake-updates/flake-update-wsl/summary.md
+          } > flake-update-summary.md
+
+      - name: Update installed-tools reference from both snapshots
+        run: scripts/tools-reference.sh flake-updates/flake-update-darwin/new flake-updates/flake-update-wsl/new docs/src/content/docs/reference/installed_tools.md
+
+      - name: Create pull request
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ github.token }}
+          branch: chore/flake-update
+          delete-branch: true
+          title: "[BUNDLES] Update Darwin and WSL flake locks"
+          commit-message: "chore(nix): update Darwin and WSL flake locks"
+          body-path: flake-update-summary.md
+          labels: dependencies
+          add-paths: |
+            nix/platforms/darwin/flake.lock
+            nix/platforms/wsl/flake.lock
+            docs/src/content/docs/reference/installed_tools.md
