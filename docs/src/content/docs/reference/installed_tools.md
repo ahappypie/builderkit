@@ -25,7 +25,7 @@ These are the development tools and supporting utilities configured in the curre
 | [`fzf`](<https://github.com/junegunn/fzf>) | `fzf` | Command-line fuzzy finder written in Go |
 | [`gh`](<https://cli.github.com/>) | `gh` | GitHub CLI tool |
 | [`git`](<https://git-scm.com/>) | `git` | Distributed version control system |
-| [`jq`](<https://jqlang.github.io/jq/>) | `jq` | Lightweight and flexible command-line JSON processor |
+| [`jq`](<https://jqlang.org/>) | `jq` | Lightweight and flexible command-line JSON processor |
 | [`ripgrep`](<https://github.com/BurntSushi/ripgrep>) | `rg` | Utility that combines the usability of The Silver Searcher with the raw speed of grep |
 | [`starship`](<https://starship.rs>) | `starship` | Minimal, blazing fast, and extremely customizable prompt for any shell |
 | [`uv`](<https://github.com/astral-sh/uv>) | `uv` | Extremely fast Python package installer and resolver, written in Rust |
@@ -60,7 +60,7 @@ These are the development tools and supporting utilities configured in the curre
 | [`fzf`](<https://github.com/junegunn/fzf>) | `fzf` | Command-line fuzzy finder written in Go |
 | [`gh`](<https://cli.github.com/>) | `gh` | GitHub CLI tool |
 | [`git`](<https://git-scm.com/>) | `git` | Distributed version control system |
-| [`jq`](<https://jqlang.github.io/jq/>) | `jq` | Lightweight and flexible command-line JSON processor |
+| [`jq`](<https://jqlang.org/>) | `jq` | Lightweight and flexible command-line JSON processor |
 | [`man-db`](<http://man-db.nongnu.org>) | `man` | Implementation of the standard Unix documentation system accessed using the man command |
 | [`ripgrep`](<https://github.com/BurntSushi/ripgrep>) | `rg` | Utility that combines the usability of The Silver Searcher with the raw speed of grep |
 | [`shared-mime-info`](<http://freedesktop.org/wiki/Software/shared-mime-info>) | `update-mime-database` | Database of common MIME types |
@@ -90,11 +90,11 @@ These are the development tools and supporting utilities configured in the curre
 | [`mkpasswd`](<https://packages.qa.debian.org/w/whois.html>) | `mkpasswd` | Overfeatured front-end to crypt, from the Debian whois package |
 | [`nano`](<https://www.nano-editor.org/>) | `nano` | Small, user-friendly console text editor |
 | [`nix`](<https://nixos.org/nix>) | `nix` | Nix package manager |
-| [`nixos-enter`](<https://github.com/NixOS/nixpkgs/tree/master/pkgs/by-name/ni/nixos-install>) | `nixos-enter` | Run a command in a NixOS chroot environment |
+| [`nixos-enter`](<https://github.com/NixOS/nixpkgs/tree/master/pkgs/by-name/ni/nixos-enter>) | `nixos-enter` | Run a command in a NixOS chroot environment |
 | `nixos-firewall-tool` | `nixos-firewall-tool` | Tool to temporarily manipulate the NixOS firewall |
 | [`nixos-install`](<https://github.com/NixOS/nixpkgs/tree/master/pkgs/by-name/ni/nixos-install>) | `nixos-install` | Install bootloader and NixOS |
 | `nixos-option` | `nixos-option` | Evaluate NixOS configuration and return the properties of given option |
-| [`nixos-rebuild-ng`](<https://github.com/NixOS/nixpkgs/tree/master/pkgs/by-name/ni/nixos-rebuild-ng>) | `nixos-rebuild` | Rebuild your NixOS configuration and switch to it, on local hosts and remote |
+| [`nixos-rebuild`](<https://github.com/NixOS/nixpkgs/tree/master/pkgs/by-name/ni/nixos-rebuild>) | `nixos-rebuild` | Rebuild your NixOS configuration and switch to it, on local hosts and remote |
 | [`openssh`](<https://www.openssh.com/>) | `ssh` | Implementation of the SSH protocol |
 | [`patch`](<https://savannah.gnu.org/projects/patch>) | `patch` | GNU Patch, a program to apply differences to files |
 | [`perl`](<https://www.perl.org/>) | `perl` | Standard implementation of the Perl 5 programming language |
