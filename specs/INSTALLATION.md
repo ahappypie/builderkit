@@ -36,7 +36,7 @@ Windows uses the same envelope with `spec.platform: windows`, one validated
 Linux username, and `homeDirectory: /home/<username>`. Optional `status.wsl`
 records `distribution`, `imageVersion`, `requestedBundleVersion`, and `stage`
 (`registrationPending`, `registered`, `bootstrapConfigured`, `defaultUserPending`,
-or `complete`). Bootstrap activation creates the student environment but retains
+`complete`, or `uninstalled`). Bootstrap activation creates the student environment but retains
 `nixos` as the WSL default user. Registration does not mark installation complete
 or advance the installed bundle version. Only the verified normal student launch
 after the final boot/WSL restart transition sets `managed: true` and bundleVersion. On macOS, `status.wsl` is omitted and is not accepted in a Darwin manifest.
@@ -58,6 +58,26 @@ separate compatibility axes.
   activation restores configuration files and does not advance status. File
   restoration does not undo partially completed macOS activation side effects.
 - `kit` remains independent of Nix at `~/.local/bin/kit`.
+
+## Windows bundle updates
+
+A completed Windows installation can be updated in place with an explicit bundle
+version. Only `status.bundleVersion` advances after successful final-target
+activation and student verification; `cliVersion`, WSL bootstrap image metadata,
+and the original setup intent remain unchanged. Username/home/UID migrations
+are refused. Candidate-only validation does not alter installed status or the
+active host/Linux files. Setup and update share a bundle downloader; only setup
+calls the separate base-image downloader.
+
+## Uninstall
+
+`kit uninstall` retains this manifest and all host-side `.kit` files. After
+verified environment removal, it sets `status.managed: false`, clears
+`status.bundleVersion`, and sets `status.wsl.stage: uninstalled` on Windows.
+`status.cliVersion` is preserved: binary removal is a separately printed command.
+Dry-run, cancellation, or failed/unverified removal leaves status unchanged.
+Retained preferences do not automatically authorize a fresh setup; review and
+archive/remove old host-side state separately before reinstalling.
 
 ## CLI self-update
 

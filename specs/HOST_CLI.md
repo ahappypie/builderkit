@@ -26,7 +26,7 @@ Builder Kit is an opinionated, managed onboarding product for technically intere
 1. **One user download.** Students download a platform-native `kit` executable, not a collection of scripts, WSL images, Nix files, or installers.
 2. **Plan before action.** `setup` and mutating updates display a concise, concrete plan and require confirmation unless `--yes` is supplied.
 3. **Declarative final state.** User accounts, packages, dotfiles, and OS configuration are applied by NixOS, nix-darwin, and Home Manager. The CLI collects data, safely updates the managed settings region, and invokes known activation paths; it does not imperatively create users or install packages.
-4. **Small public surface.** The v1 command tree is `setup`, `update`, and `eject`. Advanced implementation details remain internal.
+4. **Small public surface.** The command tree is `setup`, `update`, `self-update`, `eject`, and `uninstall`. Advanced implementation details remain internal.
 5. **Verified release payloads.** The CLI trusts a Builder Kit release signing key embedded at build time. It downloads only artifacts authorized by a signed release manifest and verifies their digests before use.
 6. **Safe ownership boundary.** Personal settings belong to the student; generated Builder Kit implementation belongs to Builder Kit while the installation is managed. `eject` makes the handoff explicit.
 7. **Conservative coexistence.** The CLI must not alter an existing, unrelated Nix installation or an unmanaged WSL distribution in v1.
@@ -60,6 +60,7 @@ Builder Kit is an opinionated, managed onboarding product for technically intere
 kit setup [--dry-run] [--yes] [--channel <stable|edge>]
 kit update [--check] [--yes]
 kit eject [--yes]
+kit uninstall [--dry-run] [--yes]
 kit --version
 kit --help
 ```
@@ -100,6 +101,34 @@ The command must distinguish these classes in user output. A lock update is not 
 Before executing, it must explain that the student becomes responsible for Nix configuration, dependency updates, and recovery. Interactive use requires the literal confirmation text `EJECT`.
 
 It must not delete a WSL distribution, Nix installation, user files, or coding environment.
+
+### 4.4 `kit uninstall`
+
+Explicitly remove the platform environment, not the running `kit` executable.
+Print a data-loss warning and require literal `UNINSTALL` unless `--yes` is
+provided. `--dry-run` only inspects and prints the plan. Require an installation
+manifest and refuse unrelated or unidentifiable installations.
+
+- Darwin: preflight the cached Nix installer version identified by
+  `/nix/receipt.json` and, when `/run/current-system` is present, its locally
+  installed `sw/bin/darwin-uninstaller`. Run the resolved local darwin uninstaller
+  via sudo first, following upstream's supported local uninstall method. Require
+  `/run/current-system` to be removed before invoking
+  `sudo <cached-installer> uninstall /nix/receipt.json`. If Darwin cleanup fails,
+  is cancelled, or remains incomplete, do not remove Nix. If Darwin was already
+  removed, continue directly with the cached Nix installer. Do not download
+  replacements or bypass upstream prompts. This removes the entire Nix store,
+  including any non-Builder-Kit Nix workloads. Print a shell-quoted `rm` command
+  for the current kit executable afterward; never execute that command.
+- Windows: verify the manifest and WSL registration storage path, then unregister
+  only `builderkit`. All Linux user data is deleted. Do not disable/remove WSL or
+  touch other distributions. Print `scoop uninstall builderkit`, without running Scoop.
+
+Only update status after verifying removal. Retain host-side `.kit` files,
+configuration, downloads, and the manifest for reference. `cliVersion` remains
+unchanged because the binary has not been removed. Destructive failure may be
+partial; do not pretend to roll it back. Retained host-side files are not an
+export or backup of Linux user data.
 
 ## 5. Installation directories and state
 

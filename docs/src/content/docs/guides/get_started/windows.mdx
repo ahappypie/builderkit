@@ -1,6 +1,222 @@
 ---
 title: Getting started on Windows
-description: Windows setup instructions are coming soon.
+description: Install Builder Kit through Scoop and set up your development environment in WSL.
 ---
 
-Coming soon.
+import Kit from "@/components/Kit.astro";
+
+Install the <Kit /> command through Scoop, then let it set up your development tools in a dedicated Windows Subsystem for Linux (WSL) environment. You do not need to install Nix or a Linux distribution yourself.
+
+## Before you begin
+
+You will need:
+
+- A native x86_64 Windows 11 machine. Windows on ARM is not supported yet.
+- Windows PowerShell 5.1 or PowerShell 7.
+- Administrator approval if WSL needs to be enabled, and the ability to restart Windows if requested.
+- An internet connection to download your tools.
+- A Linux username, your full name, and the email address you want to use for Git commits.
+
+Save your work before starting. If WSL is already installed, version **2.4.4 or later** is required.
+
+:::note[Already using WSL?]
+<Kit /> creates its own distribution named `builderkit`. It does not overwrite your other distributions. If a conflicting `builderkit` registration exists, setup stops rather than assuming ownership of it.
+:::
+
+## 1. Install Scoop
+
+Open **PowerShell as your normal Windows user**, not as administrator. If you already use Scoop, skip to the next step.
+
+Follow the [official Scoop installation instructions](https://scoop.sh/). The standard commands are:
+
+```powershell
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
+```
+
+The second command downloads and runs Scoop's installer. If your organization manages PowerShell policy, ask your administrator rather than bypassing its restrictions.
+
+Check that Scoop is available:
+
+```powershell
+scoop --version
+```
+
+If PowerShell cannot find `scoop`, close it and open a new PowerShell window.
+
+## 2. Add the bucket and install Builder Kit
+
+Scoop needs Git to add a custom bucket. If Git is not already available in PowerShell, install it first:
+
+```powershell
+scoop install git
+```
+
+Add the [ahappypie/scoop-bucket](https://github.com/ahappypie/scoop-bucket) bucket and install its `builderkit` package:
+
+```powershell
+scoop bucket add ahappypie https://github.com/ahappypie/scoop-bucket
+scoop install ahappypie/builderkit
+kit.exe --version
+```
+
+The **Scoop package is named `builderkit`**, but the **command is `kit.exe`**. Scoop makes the command available on your Windows PATH; you do not need to copy it elsewhere or edit PATH manually.
+
+## 3. Review the setup plan
+
+The command and the development tools have separate versions:
+
+- Scoop installs a CLI release, such as `kit/0.1.0`.
+- Setup installs an explicitly selected configuration bundle, such as `bundle/2026.09.0`.
+
+Choose a published bundle from [GitHub Releases](https://github.com/ahappypie/builderkit/releases) that includes a `builderkit-wsl-<version>.tar.gz` asset. The examples below use `2026.09.0`; replace it with the bundle version you selected. There is no automatic "latest" selection.
+
+Run this in **Windows PowerShell**, not inside a Linux shell:
+
+```powershell
+kit.exe setup --version 2026.09.0 --dry-run
+```
+
+The plan explains the downloads, WSL prerequisites, and configuration steps without making changes.
+
+## 4. Run setup
+
+```powershell
+kit.exe setup --version 2026.09.0
+```
+
+Review the plan and confirm that you want to proceed.
+
+If WSL needs to be enabled, <Kit /> requests Windows administrator approval and stops after enabling prerequisites. **Restart Windows if requested**, open PowerShell again, and rerun the same setup command with the same bundle version. <Kit /> does not restart Windows for you.
+
+Once prerequisites are ready, setup:
+
+1. Downloads the selected bundle and a pinned upstream NixOS-WSL base image.
+2. Asks for a Linux username, full name, and Git email.
+3. Creates the `builderkit` distribution and configures your Linux account and development tools.
+4. Applies the default-user change, restarting **only `builderkit`** as needed.
+5. Verifies that normal launch enters your account with the expected home directory before reporting success.
+
+Choose a short, lowercase Linux username such as `student` or `alex`. It is separate from your Windows username; system names such as `root` and `nixos` are reserved.
+
+The initial download and build can take a while. Keep PowerShell open and wait for setup to report success.
+
+:::caution[Keep secrets out of setup preferences]
+Your Git email is for commit attribution, not authentication. Do not enter passwords, API keys, or access tokens as setup preferences. Sign in to individual tools using their own login flows after setup completes.
+:::
+
+## 5. Open your development environment
+
+From PowerShell, launch the distribution:
+
+```powershell
+wsl.exe --distribution builderkit
+```
+
+You are now in your Linux development shell. Move to your home directory and check your tools:
+
+```sh
+cd ~
+whoami
+pwd
+git --version
+git config --get user.name
+git config --get user.email
+```
+
+Your username should match the Linux username you chose, your home should be `/home/<username>`, and Git should show the identity you entered. Keep Linux projects in your Linux home directory, for example under `~/projects`.
+
+Use `exit` to return to PowerShell. Run `kit.exe` management commands from Windows; use Git, runtimes, and coding tools inside `builderkit`.
+
+If you use GitHub or coding agents, follow each tool's sign-in instructions. <Kit /> installs tools but does not supply subscriptions or credentials.
+
+## Keep kit up to date
+
+In PowerShell, use Scoop to update the Windows executable:
+
+```powershell
+scoop update
+scoop update builderkit
+kit.exe --version
+```
+
+This updates the command, **not** the tools inside WSL. Use the bundle update flow below to update your development environment.
+
+## Update your development tools
+
+Choose a newer published configuration bundle from [GitHub Releases](https://github.com/ahappypie/builderkit/releases) that includes a WSL asset. For example, **if `bundle/2026.10.0` is published**, run these commands from Windows PowerShell:
+
+```powershell
+kit.exe update --version 2026.10.0 --check
+kit.exe update --version 2026.10.0 --dry-run
+kit.exe update --version 2026.10.0
+```
+
+Save your work and review the plan before confirming. <Kit /> downloads only the requested bundle, renders your preferences from `%USERPROFILE%\.kit\installation.yaml`, validates it, and updates the **existing** `builderkit` distribution. It does not download a new base image or recreate the distribution, and your Linux projects and home directory remain in place.
+
+Username, home-directory, and UID migrations are not supported. You can change your full name or Git email in the manifest before updating, but do not change the Linux account identity. Generated flake files are regenerated from the manifest; manual flake edits are not preserved.
+
+- `--check` only checks release availability.
+- `--dry-run` inspects the installation and prints a plan without downloading or writing files.
+- `--no-activate` downloads and validates a separate candidate without replacing the active files or advancing the installed version.
+- `--no-gc` skips garbage collection after activation.
+- Requesting the installed version is a no-op; downgrades are not supported.
+
+The installed bundle version is recorded only after activation and normal student launch verification succeed. The CLI version and recorded base-image provenance are unchanged.
+
+Updates do **not** automatically terminate WSL. Boot-time changes may need a later restart: after saving and closing your work, restart only this distribution when convenient:
+
+```powershell
+wsl.exe --terminate builderkit
+wsl.exe --distribution builderkit
+```
+
+### If an update fails
+
+Backups are retained under `%USERPROFILE%\.kit\backups\update-*` on Windows and `/etc/nixos.builderkit-updates/update-*` inside Linux. Failures during replacement or activation restore the prior flake files and manifest where possible. **Restoring files does not undo a partially applied system activation.** Read the reported error and backup locations before retrying; root recovery is available with:
+
+```powershell
+wsl.exe --distribution builderkit --user root
+```
+
+Updates use a host-side lock at `%USERPROFILE%\.kit\update.lock`. If a crashed process leaves it behind, confirm no update is still running and review the backups before recovering that lock. Do not remove it while another update is active.
+
+Do not uninstall and recreate the distribution as an update strategy: that would delete your Linux files.
+
+## Uninstall
+
+:::danger[Back up your Linux files first]
+Uninstalling the environment permanently deletes **all files inside `builderkit`**, including your projects, home directory, and credentials stored there. The cached setup downloads and host-side configuration are not a backup of your Linux data.
+:::
+
+Save and close your work. Copy important files out of WSL or export the distribution to a Windows file before uninstalling. For example, choose a new backup filename and run this in PowerShell:
+
+```powershell
+wsl.exe --export builderkit "$env:USERPROFILE\builderkit-backup.tar"
+```
+
+Review the removal plan, then uninstall the environment:
+
+```powershell
+kit.exe uninstall --dry-run
+kit.exe uninstall
+```
+
+Type `UNINSTALL` when prompted. <Kit /> verifies the distribution belongs to this installation and unregisters only `builderkit`. **WSL itself, other distributions, Scoop, and Windows-side Git remain installed.** Host-side files under `%USERPROFILE%\.kit`, including the manifest and cached downloads, are retained.
+
+After environment removal succeeds, <Kit /> prints the separate command to remove the Windows executable:
+
+```powershell
+scoop uninstall builderkit
+```
+
+Run environment removal **before** removing the Scoop package. `scoop uninstall builderkit` on its own removes the command, not the WSL environment.
+
+## Need help?
+
+- **`kit.exe` is not recognized:** open a new PowerShell window and check `scoop list` to confirm that `builderkit` is installed.
+- **WSL is too old or not ready:** follow the reported prerequisite instructions. If it needs an update, run `wsl.exe --update`, then retry setup after any requested restart.
+- **Setup stopped after the initial account configuration:** rerun the same setup command and bundle version. <Kit /> can continue the final default-user transition from a verified bootstrap checkpoint; earlier incomplete states may require help.
+- **A distribution or configuration conflicts:** preserve the files and error output. Do not unregister a distribution or delete `.kit` just to bypass a check.
+
+Ask for help in [GitHub Discussions](https://github.com/ahappypie/builderkit/discussions). Include your Windows version, the command you ran, and the relevant error message. Remove personal information and secrets before posting.

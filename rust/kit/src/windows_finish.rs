@@ -2,7 +2,7 @@
 use crate::{
     installation::{Installation, WslStage},
     windows::{DISTRO, Runner, decode_output, ensure_command_success},
-    windows_provision::{command, rebuild},
+    windows_provision::{command, rebuild, verify_student},
 };
 use std::{error::Error, fs, path::Path};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -94,37 +94,12 @@ fn transition(runner: &impl Runner, username: &str, home: &str) -> Result<()> {
     terminate(runner)?;
     command(runner, "/run/current-system/sw/bin/true", &[])?;
     terminate(runner)?;
-    let name = normal_command(runner, "/run/current-system/sw/bin/id", &["-un"])?;
-    if decode_output(&name.stdout)?.trim() != username {
-        return Err("normal WSL launch did not enter the intended student account; setup remains incomplete. Use wsl.exe --distribution builderkit --user root for recovery".into());
-    }
-    let uid = normal_command(runner, "/run/current-system/sw/bin/id", &["-u"])?;
-    let environment_home =
-        normal_command(runner, "/run/current-system/sw/bin/printenv", &["HOME"])?;
-    if decode_output(&uid.stdout)?.trim() != "1001"
-        || decode_output(&environment_home.stdout)?.trim() != home
-    {
-        return Err(
-            "normal WSL launch has an unexpected UID or HOME; setup remains incomplete".into(),
-        );
-    }
-    Ok(())
+    verify_student(runner, username, home)
 }
 
 fn terminate(runner: &impl Runner) -> Result<()> {
     let output = runner.output("wsl.exe", &["--terminate", DISTRO])?;
     ensure_command_success("terminate Builder Kit distribution", &output)
-}
-fn normal_command(
-    runner: &impl Runner,
-    program: &str,
-    args: &[&str],
-) -> Result<crate::windows::Output> {
-    let mut arguments = vec!["--distribution", DISTRO, "--exec", program];
-    arguments.extend_from_slice(args);
-    let output = runner.output("wsl.exe", &arguments)?;
-    ensure_command_success("verify normal student launch", &output)?;
-    Ok(output)
 }
 
 #[cfg(test)]

@@ -63,6 +63,7 @@ pub enum WslStage {
     BootstrapConfigured,
     DefaultUserPending,
     Complete,
+    Uninstalled,
 }
 
 impl Installation {

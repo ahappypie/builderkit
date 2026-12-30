@@ -204,19 +204,42 @@ separate explicit runbook action, not a stored secret.
 
 `kit update --version <CalVer>` operates on the already-owned distribution:
 
-1. Read and validate the host manifest and requested release compatibility.
-2. Download the requested flake bundle and render settings from manifest `spec`.
-3. Back up the active flake, lock, and installation manifest.
-4. Transfer candidate files to fixed paths and replace the active configuration.
-5. Validate and rebuild the known NixOS target through direct root `--exec` calls.
-6. On failure, restore the prior configuration files and report the original error
-   and backup locations. File restoration does not guarantee system rollback
-   after partial activation; retain native NixOS generation recovery instructions.
-7. On success, record the bundle version. Run GC unless disabled with `--no-gc`.
+1. Require a completed managed Windows manifest, a matching WSL registration
+   storage path, and a normal student launch matching the declared username,
+   UID 1001, and home. Username/home/UID migrations are not supported.
+2. Fetch only the requested flake bundle and render settings from manifest
+   `spec`. Setup uses the same bundle downloader plus a separate base-image
+   downloader; there is no update-specific downloader.
+3. Acquire the host `update.lock` and retain unique per-update backups of both
+   Windows and Linux flake files and the manifest. Snapshot active bytes and
+   reject concurrent changes before replacement.
+4. Transfer a candidate under `/etc/nixos.builderkit-updates/update-*/candidate`.
+   Evaluate the final target's complete derivation, default user, UID, and home
+   using the shipped lockfile with `--no-update-lock-file`. Never update inputs.
+5. Replace each active file atomically, then use the shared root rebuild helper
+   to `switch` the final `x86_64-linux` target (not the bootstrap target). Verify
+   normal student launch again before syncing host staging and bundle status.
+6. On replacement/activation/commit failure, restore prior Linux and host files
+   and manifest where possible. Report the original error, any restoration
+   errors, and backup locations. File restoration does not guarantee system
+   rollback after partial activation; retain native NixOS generation recovery
+   instructions.
+7. On success, update only installed bundle status. Run GC unless disabled with
+   `--no-gc`; GC failures warn rather than fail the committed update.
 
-Updates never reinstall the base image or recreate the distribution. The recorded
-upstream image release identifies bootstrap provenance, not a second update
-channel. `--check` reports availability without mutation.
+Backups are retained under `%USERPROFILE%\\.kit\\backups\\update-*` on Windows and
+`/etc/nixos.builderkit-updates/update-*` inside Linux. Updates do not reinstall
+the base image, recreate/unregister the distribution, repeat the default-user
+migration, or automatically terminate WSL. Boot-time changes may require a later,
+explicit restart of only `builderkit` after saving work. The recorded upstream
+image release remains bootstrap provenance, not a second update channel.
+
+`--check` checks availability without downloads/writes. `--dry-run` inspects and
+plans without downloads/writes. `--no-activate` stages and validates a separate
+candidate, leaving active files and installed status unchanged. Same-version
+requests are no-ops; downgrades are refused. The update lock prevents concurrent
+updates; after a crash, stale locks require inspection/manual recovery. Runtime
+qualification of the update path remains on the separate Windows machine.
 
 `kit self-update` is separate from bundle updates. Windows executable replacement
 must account for running `.exe` locking; do not reuse macOS's direct rename
@@ -230,9 +253,21 @@ up configuration and manifest, mark the installation detached, and refuse later
 managed bundle updates. Leave accounts, configuration, distribution, and user
 files intact. Require the normal ejection acknowledgement.
 
-`uninstall` is distinct and deferred. Setup, update, and eject must never call
-`wsl --unregister` as cleanup or recovery. Any future destructive uninstall needs
-its own explicit confirmation and data-loss policy.
+`kit uninstall [--dry-run] [--yes]` is the explicit destructive operation.
+It requires the Windows installation manifest and verifies that the registered
+`builderkit` storage directory matches `%USERPROFILE%\\.kit\\wsl` through the
+current user's WSL registry. A matching name alone is insufficient. It then runs
+only `wsl.exe --unregister builderkit`, permanently deleting all Linux files,
+including student home directories. Back up or export the distribution first.
+WSL itself, Windows optional features, and other distributions are not removed
+or disabled. Setup, update, and eject must never unregister as cleanup/recovery.
+
+Interactive uninstall requires literal `UNINSTALL`; `--yes` skips that prompt.
+Dry-run performs read-only inspection, without unregistering or writing state.
+After verified removal, retain the host-side files and manifest, clear managed
+and installed-bundle status, and set the WSL stage to `uninstalled`. Failures do
+not claim successful removal or update the manifest. Print `scoop uninstall builderkit`
+for the user to remove the binary separately; do not invoke Scoop automatically.
 
 ## 8. Failure behavior and testing
 
@@ -257,15 +292,16 @@ The initial host adapter lives in `rust/kit/src/windows.rs` within the existing
 WSL version/status/distribution probes, UTF-8/UTF-16 output decoding, conservative
 optional-feature detection, and prerequisite enablement through a fixed elevated
 Windows command. Enabled-but-unhealthy or unrecognized existing installs stop
-without automatic repair. An existing `builderkit` registration is refused.
+without automatic repair. Unowned/conflicting `builderkit` registrations are
+refused; verified setup checkpoints may continue as described below.
 
 After prerequisite installation, setup stops for a rerun. Restart-required
 outcomes use process exit code 3010; the CLI never restarts Windows itself.
 Image/bundle downloads are now implemented. The pinned bootstrap image is
 NixOS-WSL `2611.7.3`, asset `nixos.wsl` (native x86_64). The bundle asset is
 `builderkit-wsl-<CalVer>.tar.gz` under the corresponding `bundle/<CalVer>` GitHub
-release; that asset must be published before testing downloads. The current
-Darwin-only release workflow does not publish WSL bundles yet.
+release. The bundle release workflow publishes both Darwin and WSL assets;
+the requested WSL asset must be published before testing setup or updates.
 
 `kit setup --version <CalVer> --download-only` retains the validated bundle and
 upstream image without registration, manifest creation, or installed CLI changes.
@@ -312,6 +348,13 @@ Image validation checks only the initial gzip/tar entry; complete installation
 validity is checked by WSL during registration. Windows runtime behavior must be
 qualified on the separate physical test machine; unit tests use mock command
 outputs only. Existing macOS setup/update dispatch is unchanged.
+
+Windows bundle updates now live in `rust/kit/src/windows_update.rs`, with shared
+bundle/base-image download functions and setup transport/rebuild/student checks.
+Mock tests cover success, check/dry-run/cancellation, candidate-only validation,
+identity changes, partial replacement/activation/status failures, restoration
+errors, concurrent edits, unique backups, and GC behavior. The newly added update
+path still requires qualification on the physical Windows machine.
 
 ## 10. Acceptance criteria
 
