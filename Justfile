@@ -26,6 +26,35 @@ docs-tools: (assemble "darwin") (assemble "wsl")
     scripts/flake-package-snapshot.sh wsl dist/wsl dist/docs-tools/wsl
     scripts/tools-reference.sh dist/docs-tools/darwin dist/docs-tools/wsl docs/src/content/docs/reference/installed_tools.md
 
+# Append timestamped raw release API pages; gh includes its own jq evaluator.
+stats-pull:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p stats
+    tmp=$(mktemp stats/.downloads.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    gh api --hostname github.com --method GET --paginate -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+      "repos/${GITHUB_REPOSITORY:-ahappypie/builderkit}/releases?per_page=100" \
+      --jq '{observed_at: (now | todateiso8601), releases: map(select(.draft == false))}' > "$tmp"
+    cat "$tmp" >> stats/downloads.jsonl
+
+# Example query only; raw published-release objects and all asset fields are retained.
+stats-query:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    duckdb <<'SQL'
+    SELECT
+      (s.json->>'observed_at') AS observed_at,
+      r.value->>'tag_name' AS release,
+      a.value->>'name' AS asset,
+      (a.value->>'id')::BIGINT AS asset_id,
+      (a.value->>'download_count')::BIGINT AS downloads
+    FROM read_json_objects('stats/downloads.jsonl', format = 'unstructured') AS s,
+      LATERAL json_each(s.json, '$.releases') AS r,
+      LATERAL json_each(r.value, '$.assets') AS a
+    ORDER BY observed_at, asset_id;
+    SQL
+
 # Build the Windows host CLI for an MSVC target using cargo-xwin.
 xwin-kit target:
     cargo xwin build -p kit --release --target {{ target }}
