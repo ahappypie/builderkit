@@ -1,0 +1,47 @@
+name: Release download stats
+
+on:
+  # schedule:
+  #   - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-download-stats
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      STATS_BRANCH: download-stats
+    steps:
+      - name: Checkout stats branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STATS_BRANCH }}
+          persist-credentials: true
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Append raw release API observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: nix develop --no-update-lock-file .#stats -c just stats-pull
+
+      - name: Commit observations
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- stats/downloads.jsonl
+          git commit -m "stats: release downloads $(date -u +%F)"
+          git push origin "HEAD:refs/heads/$STATS_BRANCH"

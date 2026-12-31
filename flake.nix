@@ -74,6 +74,15 @@
             packages = with pkgs; [ ] ++ commonPackages;
           };
 
+          # Lightweight tooling for release download statistics; no Rust toolchain.
+          stats = pkgs.mkShellNoCC {
+            packages = with pkgs; [
+              gh
+              duckdb
+              just
+            ];
+          };
+
           vscode = pkgs.mkShell {
             buildInputs = with pkgs; [ ] ++ commonBuildInputs;
             # The Nix packages provided in the environment
